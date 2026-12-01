@@ -76,7 +76,7 @@ namespace BOSS
 
             String Utility_GetThisWebPageUrl();
             bool Utility_OpenWebPage(chars url, chars target);
-            bool Utility_CreateDesktopShortcut(chars title, chars key, chars value, bytes png, sint32 pngsize);
+            bool Utility_CreateDesktopShortcut(chars title, chars key, chars value, bytes png, sint32 pngsize, chars extrakey, chars extravalue);
             chars Utility_GetOSName();
             sint32 Utility_EnumPrograms(Context& programs, bool visible_only);
             chars Utility_GetDeviceID();

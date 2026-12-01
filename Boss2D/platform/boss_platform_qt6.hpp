@@ -4144,12 +4144,26 @@
                 if(!filename || !*filename)
                     return false;
 
-                const String FilenameUTF8 = PlatformImpl::Core::NormalPath(filename);
-                const QString FilePath = QString::fromUtf8(FilenameUTF8, -1);
-                if(!QFileInfo(FilePath).exists())
+                QUrl SourceUrl;
+                #if BOSS_WASM
+                    const QUrl WebUrl(QString::fromUtf8(filename), QUrl::StrictMode);
+                    if(WebUrl.scheme() == "http" || WebUrl.scheme() == "https")
+                    {
+                        if(!WebUrl.isValid() || WebUrl.isRelative() || WebUrl.host().isEmpty())
+                            return false;
+                        SourceUrl = WebUrl;
+                    }
+                    else
+                #endif
                 {
-                    BOSS_TRACE("AnimateMovieClass::OpenFile(%s) failed - file not found", filename);
-                    return false;
+                    const String FilenameUTF8 = PlatformImpl::Core::NormalPath(filename);
+                    const QString FilePath = QString::fromUtf8(FilenameUTF8, -1);
+                    if(!QFileInfo(FilePath).exists())
+                    {
+                        BOSS_TRACE("AnimateMovieClass::OpenFile(%s) failed - file not found", filename);
+                        return false;
+                    }
+                    SourceUrl = QUrl::fromLocalFile(FilePath);
                 }
 
                 mImage = QImage();
@@ -4161,7 +4175,7 @@
                 mDuration = 0.0f;
 
                 mPlayer->stop();
-                mPlayer->setSource(QUrl::fromLocalFile(FilePath));
+                mPlayer->setSource(SourceUrl);
 
                 const QSize VideoSize = mVideoSink->videoSize();
                 if(VideoSize.isValid())

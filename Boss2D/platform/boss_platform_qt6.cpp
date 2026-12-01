@@ -18,6 +18,7 @@
         #include <unistd.h>
     #endif
     #include <new>
+    #include <cstring>
     #include <format/boss_bmp.hpp>
 
     #if BOSS_ANDROID
@@ -1707,11 +1708,11 @@
             #endif
         }
 
-        bool Platform::Utility::CreateDesktopShortcut(chars title, chars key, chars value, chars iconasset)
+        bool Platform::Utility::CreateDesktopShortcut(chars title, chars key, chars value, chars iconasset, chars extrakey, chars extravalue)
         {
             #if BOSS_WINDOWS
                 const QByteArray png = ReadShortcutPng(iconasset, 256);
-                return PlatformImpl::Wrap::Utility_CreateDesktopShortcut(title, key, value, (bytes) png.constData(), png.size());
+                return PlatformImpl::Wrap::Utility_CreateDesktopShortcut(title, key, value, (bytes) png.constData(), png.size(), extrakey, extravalue);
             #else
                 return false;
             #endif
@@ -1758,15 +1759,18 @@
             #endif
         }
 
-        bool Platform::Utility::ShowWebShortcutDialog(chars key, chars value, chars title, chars help, chars openlabel, chars closelabel)
+        bool Platform::Utility::ShowWebShortcutDialog(chars key, chars value, chars title, chars help, chars openlabel, chars closelabel, chars extrakey, chars extravalue)
         {
             #if BOSS_WASM
-                if(!key || !value || !title || !help || !openlabel || !closelabel) return false;
+                if(!key || !*key || !value || !title || !help || !openlabel || !closelabel) return false;
+                const bool extra = extrakey && *extrakey;
+                if(extra? (!extravalue || !std::strcmp(key, extrakey)) : extravalue != nullptr) return false;
                 return MAIN_THREAD_EM_ASM_INT({
                     if(typeof document === 'undefined' || !document.body) return 0;
                     const target = new URL(window.location.href);
                     const id = UTF8ToString($0);
                     target.searchParams.set(UTF8ToString($4), id);
+                    if($6) target.searchParams.set(UTF8ToString($6), UTF8ToString($7));
                     // Use a real link so the new tab opens directly from a user gesture.
                     const oldDialog = document.getElementById('boss-platform-shortcut-dialog');
                     if(oldDialog) oldDialog.remove();
@@ -1797,7 +1801,7 @@
                         dialog.remove();
                         return 0;
                     }
-                }, value, help, openlabel, closelabel, key, title) != 0;
+                }, value, help, openlabel, closelabel, key, title, extra? extrakey : nullptr, extravalue) != 0;
             #else
                 return false;
             #endif

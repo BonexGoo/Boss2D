@@ -174,6 +174,13 @@ public:
 #if BOSS_NEED_WEBFILES_ASSET
     #include <chrono>
     #include <memory>
+    #include <QByteArray>
+    #include <QCryptographicHash>
+    #include <QJsonDocument>
+    #include <QJsonObject>
+    #include <QJsonArray>
+    #include <QSet>
+    #include <QUrl>
 
     #if BOSS_WASM
         #include <emscripten.h>
@@ -248,23 +255,16 @@ public:
             }
         });
     #elif defined(BOSS_PLATFORM_QT5) || defined(BOSS_PLATFORM_QT6)
-        #include <QByteArray>
         #include <QEventLoop>
         #include <QNetworkAccessManager>
         #include <QNetworkReply>
         #include <QNetworkRequest>
-        #include <QCryptographicHash>
         #include <QDir>
         #include <QFile>
         #include <QFileInfo>
         #include <QSaveFile>
-        #include <QJsonDocument>
-        #include <QJsonObject>
-        #include <QJsonArray>
-        #include <QSet>
         #include <QThread>
         #include <QTimer>
-        #include <QUrl>
     #else
         #error BOSS_NEED_WEBFILES_ASSET requires Emscripten or Qt5/Qt6
     #endif
@@ -289,6 +289,7 @@ public:
         uint64 mGeneration;
         AssetIndexFiles mIndex;
         bool mIndexReady = false;
+        bool mDisabled = false;
         std::string mDeck;
     };
 
@@ -314,6 +315,7 @@ public:
             auto& State = ST();
             std::lock_guard<AssetWebMutex> Lock(State.mMutex);
             State.mUrl = NewUrl;
+            State.mDisabled = Scoped() && NewUrl.empty();
             ++State.mGeneration;
             State.mIndex.clear();
             State.mIndexReady = false;
@@ -333,6 +335,9 @@ public:
         {
             auto& State = ST();
             std::lock_guard<AssetWebMutex> Lock(State.mMutex);
+            #if BOSS_WASM
+                if(State.mUrl.empty() && !State.mDisabled) return ResolveUrl("", "");
+            #endif
             return State.mUrl;
         }
         static bool Scoped() {return !gDeckFilename.empty();}
@@ -343,20 +348,25 @@ public:
                 if(!('0' <= path[i] && path[i] <= '9') && !('a' <= path[i] && path[i] <= 'f')) return false;
             return true;
         }
+        static bool AppPath(chars pathname)
+        {
+            bool Valid = false;
+            const std::string Path = AssetIndexNormalizePath(pathname, true, &Valid);
+            if(!Valid) return true;
+            return Path.compare(0, 5, "main/") != 0 && !GeneratedPath(Path);
+        }
         static bool Routed(chars pathname)
         {
             if(!Enabled()) return false;
+            if(!Scoped()) return true;
             #if BOSS_WASM
-                return true; // Existing WASM runtime serves all assets from its page.
-            #else
-                if(!Scoped()) return true;
                 bool Valid = false;
                 const std::string Path = AssetIndexNormalizePath(pathname, true, &Valid);
-                if(!Valid) return true;
+                // Main is fetched from the runtime site; generated cache stays local.
+                return !Valid || !GeneratedPath(Path);
+            #else
                 // Main and generated cache are never controlled by a remote deck.
-                if(Path.compare(0,5,"main/") == 0 || GeneratedPath(Path)) return false;
-                if(Path == gDeckFilename + "/" || Path == gIndexFilename + "/") return true;
-                return true; // No fallback to another site's app resources, including custom directories.
+                return AppPath(pathname);
             #endif
         }
         static bool LocalOriginal(chars pathname)
@@ -373,25 +383,33 @@ public:
         }
         static String CachePrefix()
         {
-            #if !BOSS_WASM
-                const auto Base = Url();
-                if(Scoped() && !Base.empty())
-                    return String((Hash(Base) + "/").c_str());
-            #endif
+            const auto Base = Url();
+            if(Scoped() && !Base.empty())
+                return String((Hash(Base) + "/").c_str());
             return String();
         }
         static String UserPath(chars pathname)
         {
-            #if !BOSS_WASM
-                if(Scoped() && Routed(pathname))
-                {
-                    bool Valid = false;
-                    const std::string Path = AssetIndexNormalizePath(pathname, false, &Valid);
-                    if(!Valid || Url().empty()) return String();
-                    return CachePrefix() + ".user/" + Path.c_str();
-                }
-            #endif
+            if(Scoped() && AppPath(pathname))
+            {
+                bool Valid = false;
+                const std::string Path = AssetIndexNormalizePath(pathname, false, &Valid);
+                if(!Valid || Url().empty()) return String();
+                return CachePrefix() + ".user/" + Path.c_str();
+            }
             return String(pathname);
+        }
+        static String FileUrl(chars pathname)
+        {
+            bool Valid = false;
+            const std::string Path = AssetIndexNormalizePath(pathname, false, &Valid);
+            if(!Valid || Path.empty() || GeneratedPath(Path)) return String();
+            auto& State = StateForPath(pathname);
+            std::string Base;
+            {std::lock_guard<AssetWebMutex> Lock(State.mMutex);
+                if(State.mDisabled) return String();
+                Base = State.mUrl;}
+            return String(ResolveUrl(Base, Path).c_str());
         }
         static bool Listed(chars pathname)
         {
@@ -400,10 +418,6 @@ public:
         }
         static bool TryUrl(chars url, String* deckjson)
         {
-            #if BOSS_WASM
-                // The browser-hosted shell has no native URL switch. Keep its own origin.
-                (void) url; (void) deckjson; return false;
-            #else
                 if(!Scoped()) return false;
                 QUrl Root(QString::fromUtf8(url?url:"").trimmed(), QUrl::StrictMode);
                 if(!Root.isValid() || Root.host().isEmpty() || Root.isRelative() || !Root.userInfo().isEmpty() ||
@@ -453,14 +467,16 @@ public:
                     if(!Index.count(ScriptPath) || !Index.count(JsonPath)) return false;
                 }
                 // Commit only after both manifests are valid. Never reuse a previous site's deck on failure.
-                if(!SaveManifestPair(CacheFolder(Base), Manifest, DeckBytes)) return false;
+                #if !BOSS_WASM
+                    if(!SaveManifestPair(CacheFolder(Base), Manifest, DeckBytes)) return false;
+                #endif
                 auto& State = ST();
                 {std::lock_guard<AssetWebMutex> Lock(State.mMutex);
                     State.mUrl = Base; ++State.mGeneration; State.mIndex.swap(Index);
-                    State.mIndexReady = true; State.mDeck.assign(JsonBytes.constData(),JsonBytes.size());}
+                    State.mDisabled = false; State.mIndexReady = true;
+                    State.mDeck.assign(JsonBytes.constData(),JsonBytes.size());}
                 if(deckjson) *deckjson = String(JsonBytes.constData(),JsonBytes.size());
                 return true;
-            #endif
         }
         static String NativePath(chars pathname)
         {
@@ -537,10 +553,10 @@ public:
             bool Valid = false;
             const std::string Path = AssetIndexNormalizePath(pathname, true, &Valid);
             if(!Valid) return;
-            if(!EnsureIndex()) return;
+            auto& State = StateForPath(pathname);
+            if(!EnsureIndex(State)) return;
             std::vector<std::string> Names;
             {
-                auto& State = ST();
                 std::lock_guard<AssetWebMutex> Lock(State.mMutex);
                 for(const auto& Item : State.mIndex)
                 {
@@ -581,6 +597,18 @@ public:
             static AssetWebFilesState State;
             return State;
         }
+        static AssetWebFilesState& StateForPath(chars pathname)
+        {
+            #if BOSS_WASM
+                if(Scoped() && AssetIndexNormalizePath(pathname, true).compare(0, 5, "main/") == 0)
+                {
+                    // The browser shell and its index always belong to the runtime page.
+                    static AssetWebFilesState RuntimeState;
+                    return RuntimeState;
+                }
+            #endif
+            return ST();
+        }
         // 웹 모드에서 인덱스만 1회 다운로드한다. 존재검사는 통신하지 않는다.
         static bool FetchFresh(const std::string& base,const std::string& path,AssetWebFileData& file,sint32& status)
         {
@@ -589,11 +617,8 @@ public:
             const auto Nonce = std::chrono::system_clock::now().time_since_epoch().count();
             return Download(Url + "?v=" + std::to_string(Nonce),file,status);
         }
-        #if !BOSS_WASM
         static std::string Hash(const std::string& s)
         {return QCryptographicHash::hash(QByteArray(s.data(),int(s.size())),QCryptographicHash::Sha256).toHex().toStdString();}
-        static QString CacheFolder(const std::string& base)
-        {return QString::fromUtf8((chars)Platform::File::RootForAssetsRem()) + QString::fromStdString(Hash(base)) + "/";}
         static bool SafeAppName(const QString& s)
         {
             if(s.isEmpty() || s.size()>128) return false;
@@ -615,6 +640,9 @@ public:
             }
             return true;
         }
+        #if !BOSS_WASM
+        static QString CacheFolder(const std::string& base)
+        {return QString::fromUtf8((chars)Platform::File::RootForAssetsRem()) + QString::fromStdString(Hash(base)) + "/";}
         static bool SaveAtomic(const QString& name,const char* data,qint64 size)
         {
             if(!QDir().mkpath(QFileInfo(name).absolutePath())) return false;
@@ -680,15 +708,15 @@ public:
             return Name;
         }
         #endif
-        static bool EnsureIndex()
+        static bool EnsureIndex(AssetWebFilesState& State = ST())
         {
             static AssetWebMutex LoadMutex;
             std::lock_guard<AssetWebMutex> OneLoad(LoadMutex);
-            auto& State = ST();
             std::string Base;
             uint64 Generation = 0;
             {
                 std::lock_guard<AssetWebMutex> Lock(State.mMutex);
+                if(State.mDisabled) return false;
                 if(State.mIndexReady) return true;
                 Base = State.mUrl;
                 Generation = State.mGeneration;
@@ -724,8 +752,8 @@ public:
         {
             bool Valid = false;
             const std::string Path = AssetIndexNormalizePath(pathname, false, &Valid);
-            if(!Valid || !AssetIndexValidPath(Path) || !EnsureIndex()) return false;
-            auto& State = ST();
+            auto& State = StateForPath(pathname);
+            if(!Valid || !AssetIndexValidPath(Path) || !EnsureIndex(State)) return false;
             std::lock_guard<AssetWebMutex> Lock(State.mMutex);
             const auto Found = State.mIndex.find(Path);
             if(Found == State.mIndex.end()) return false;
@@ -817,11 +845,10 @@ public:
             {
                 auto File = std::make_shared<AssetWebFileData>();
                 const auto Base = Url();
-                #if !BOSS_WASM
-                    {auto& State=ST(); std::lock_guard<AssetWebMutex> Lock(State.mMutex);
-                     if(!State.mDeck.empty()) {File->mSize=sint32(State.mDeck.size()); File->mData=(uint08*)std::malloc(File->mSize);
-                         if(!File->mData) return nullptr; Memory::Copy(File->mData,State.mDeck.data(),File->mSize); return File;}}
-                #endif
+                {auto& State=ST(); std::lock_guard<AssetWebMutex> Lock(State.mMutex);
+                 if(State.mDisabled) return nullptr;
+                 if(!State.mDeck.empty()) {File->mSize=sint32(State.mDeck.size()); File->mData=(uint08*)std::malloc(File->mSize);
+                     if(!File->mData) return nullptr; Memory::Copy(File->mData,State.mDeck.data(),File->mSize); return File;}}
                 sint32 Status=0;
                 if(FetchFresh(Base,gDeckFilename,*File,Status)) return File;
                 return nullptr;
@@ -829,7 +856,7 @@ public:
             AssetIndexFileInfo Info;
             if(!FindInfo(pathname, Info)) return nullptr;
             const std::string Path = AssetIndexNormalizePath(pathname);
-            auto& State = ST();
+            auto& State = StateForPath(pathname);
             std::string Base;
             {
                 std::lock_guard<AssetWebMutex> Lock(State.mMutex);
@@ -1350,13 +1377,19 @@ public:
 
             if(!originalonly)
             {
-                #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
-                    if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::Routed(m_pathes[i]))
+                #if BOSS_NEED_WEBFILES_ASSET
+                    if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::AppPath(m_pathes[i]))
                     {
                         const String UserDir = AssetWebReadFileClass::UserPath(m_pathes[i]);
                         if(UserDir.Length())
-                            Platform::File::Search(Platform::File::RootForAssetsRem() + UserDir + "/*",
-                                SearchCB, (payload) &Collector, false, true);
+                        {
+                            #if BOSS_NEED_EMBEDDED_CACHE
+                                AssetEmbeddedFileClass::SearchCache(UserDir + "/", SearchCB, (payload) &Collector);
+                            #else
+                                Platform::File::Search(Platform::File::RootForAssetsRem() + UserDir + "/*",
+                                    SearchCB, (payload) &Collector, false, true);
+                            #endif
+                        }
                     }
                     else
                 #endif
@@ -1656,6 +1689,17 @@ namespace BOSS
         #endif
         return WebFilesUrl;
     }
+    chars Asset::GetWebFileUrl(chars filename)
+    {
+        static String WebFileUrl;
+        WebFileUrl.Empty();
+        #if BOSS_NEED_WEBFILES_ASSET
+            WebFileUrl = AssetWebReadFileClass::FileUrl(filename);
+        #else
+            (void) filename;
+        #endif
+        return WebFileUrl;
+    }
     chars Asset::GetWebCachePrefix()
     {
         static String WebCachePrefix;
@@ -1670,6 +1714,16 @@ namespace BOSS
         static String FilePath;
         FilePath.Empty();
         if(!Filename.Length()) return FilePath;
+        #if BOSS_NEED_WEBFILES_ASSET && BOSS_WASM
+            if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::AppPath(Filename))
+            {
+                const String UserName = AssetWebReadFileClass::UserPath(Filename);
+                if(!UserName.Length()) return FilePath;
+                const String UserFile = Platform::File::RootForAssetsRem() + UserName;
+                if(AssetReadFileClass::Exist(UserFile, nullptr, nullptr, nullptr, nullptr)) FilePath = UserFile;
+                return FilePath;
+            }
+        #endif
         #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
             if(AssetWebReadFileClass::Routed(Filename))
             {
@@ -1756,13 +1810,17 @@ namespace BOSS
         if(assetpath)
             return ((const AssetPathClass*) assetpath)->Exist(filename, size, ctime, atime, mtime);
 
-        #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
-            if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::Routed(filename))
+        #if BOSS_NEED_WEBFILES_ASSET
+            if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::AppPath(filename))
             {
                 if(AssetWebReadFileClass::Url().empty()) return false;
                 const String UserName = AssetWebReadFileClass::UserPath(filename);
                 if(!UserName.Length()) return false;
-                if(AssetReadFileClass::Exist(Platform::File::RootForAssetsRem() + UserName, size, ctime, atime, mtime)) return true;
+                #if BOSS_NEED_EMBEDDED_CACHE
+                    if(AssetEmbeddedReadFileClass::ExistForCache(UserName, size, ctime, atime, mtime)) return true;
+                #else
+                    if(AssetReadFileClass::Exist(Platform::File::RootForAssetsRem() + UserName, size, ctime, atime, mtime)) return true;
+                #endif
                 return AssetWebReadFileClass::Exist(filename, size, ctime, atime, mtime);
             }
         #endif
@@ -1803,15 +1861,20 @@ namespace BOSS
         if(assetpath)
             return ((const AssetPathClass*) assetpath)->OpenForRead(filename, originalonly);
 
-        #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
-            if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::Routed(filename))
+        #if BOSS_NEED_WEBFILES_ASSET
+            if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::AppPath(filename))
             {
                 if(AssetWebReadFileClass::Url().empty()) return nullptr;
                 const String UserName = AssetWebReadFileClass::UserPath(filename);
                 if(!UserName.Length()) return nullptr;
                 if(!originalonly)
-                    if(auto Asset = AssetReadFileClass::Create(Platform::File::RootForAssetsRem() + UserName))
-                        return (id_asset_read) Asset;
+                {
+                    #if BOSS_NEED_EMBEDDED_CACHE
+                        if(auto Asset = AssetEmbeddedReadFileClass::CreateForCache(UserName)) return (id_asset_read) Asset;
+                    #else
+                        if(auto Asset = AssetReadFileClass::Create(Platform::File::RootForAssetsRem() + UserName)) return (id_asset_read) Asset;
+                    #endif
+                }
                 return (id_asset_read) AssetWebReadFileClass::Create(filename);
             }
         #endif
@@ -1853,7 +1916,7 @@ namespace BOSS
 
     static String WritableAssetName(chars filename)
     {
-        #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
+        #if BOSS_NEED_WEBFILES_ASSET
             return AssetWebReadFileClass::UserPath(filename);
         #else
             return String(filename);
@@ -1861,13 +1924,17 @@ namespace BOSS
     }
     id_asset Asset::OpenForWrite(chars filename, bool autocreatedir)
     {
-        #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
-            if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::Routed(filename))
+        #if BOSS_NEED_WEBFILES_ASSET
+            if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::AppPath(filename))
             {
                 const String UserName = AssetWebReadFileClass::UserPath(filename);
                 if(!UserName.Length()) return nullptr;
-                return (id_asset) AssetWriteFileClass::Create(
-                    Platform::File::RootForAssetsRem() + UserName, autocreatedir);
+                #if BOSS_NEED_EMBEDDED_CACHE
+                    return (id_asset) AssetEmbeddedWriteFileClass::Create(UserName);
+                #else
+                    return (id_asset) AssetWriteFileClass::Create(
+                        Platform::File::RootForAssetsRem() + UserName, autocreatedir);
+                #endif
             }
         #endif
         #if BOSS_NEED_EMBEDDED_CACHE
@@ -1880,12 +1947,16 @@ namespace BOSS
 
     bool Asset::RemoveForWrite(chars filename, bool autoremovedir)
     {
-        #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
-            if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::Routed(filename))
+        #if BOSS_NEED_WEBFILES_ASSET
+            if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::AppPath(filename))
             {
                 const String UserName = AssetWebReadFileClass::UserPath(filename);
-                return UserName.Length() && AssetWriteFileClass::Remove(
-                    Platform::File::RootForAssetsRem() + UserName, autoremovedir);
+                #if BOSS_NEED_EMBEDDED_CACHE
+                    return false;
+                #else
+                    return UserName.Length() && AssetWriteFileClass::Remove(
+                        Platform::File::RootForAssetsRem() + UserName, autoremovedir);
+                #endif
             }
         #endif
         #if BOSS_NEED_EMBEDDED_CACHE
@@ -1898,14 +1969,18 @@ namespace BOSS
 
     bool Asset::RenameForWrite(chars old_filename, chars new_filename)
     {
-        #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
+        #if BOSS_NEED_WEBFILES_ASSET
             if(AssetWebReadFileClass::Scoped() &&
-                (AssetWebReadFileClass::Routed(old_filename) || AssetWebReadFileClass::Routed(new_filename)))
+                (AssetWebReadFileClass::AppPath(old_filename) || AssetWebReadFileClass::AppPath(new_filename)))
             {
                 const String OldName = AssetWebReadFileClass::UserPath(old_filename);
                 const String NewName = AssetWebReadFileClass::UserPath(new_filename);
-                return OldName.Length() && NewName.Length() && AssetWriteFileClass::Rename(
-                    Platform::File::RootForAssetsRem() + OldName, Platform::File::RootForAssetsRem() + NewName);
+                #if BOSS_NEED_EMBEDDED_CACHE
+                    return false;
+                #else
+                    return OldName.Length() && NewName.Length() && AssetWriteFileClass::Rename(
+                        Platform::File::RootForAssetsRem() + OldName, Platform::File::RootForAssetsRem() + NewName);
+                #endif
             }
         #endif
         #if BOSS_NEED_EMBEDDED_CACHE

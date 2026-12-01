@@ -527,8 +527,10 @@ public:
         /// @param key : 실행 인수의 이름(앞의 하이픈 제외, 예: "app")
         /// @param value : 실행 인수의 값(예: "tcafe"를 지정하면 -app tcafe로 실행)
         /// @param iconasset : 바로가기 아이콘으로 사용할 PNG 에셋의 경로(예: "image/icon/tcafe.png")
+        /// @param extrakey : 함께 저장할 추가 실행 인수의 이름(생략 가능, 예: "url")
+        /// @param extravalue : 추가 실행 인수의 값(예: "https://example.com/apps/")
         /// @return 바로가기 생성 또는 갱신 성공여부
-        static bool CreateDesktopShortcut(chars title, chars key, chars value, chars iconasset);
+        static bool CreateDesktopShortcut(chars title, chars key, chars value, chars iconasset, chars extrakey = nullptr, chars extravalue = nullptr);
 
         /// @brief 웹 문서의 제목과 바로가기용 아이콘을 설정
         /// @param title : 브라우저 탭에 표시할 제목(예: "TCafe")
@@ -552,8 +554,10 @@ public:
         /// @param help : 대화상자에 표시할 바로가기 등록 안내문
         /// @param openlabel : 앱 실행 링크에 표시할 문구
         /// @param closelabel : 닫기 버튼에 표시할 문구
+        /// @param extrakey : 함께 설정할 추가 쿼리의 이름(생략 가능, 예: "url")
+        /// @param extravalue : 추가 쿼리의 값(각 값은 URLSearchParams로 개별 인코딩)
         /// @return 안내 대화상자 표시 성공여부
-        static bool ShowWebShortcutDialog(chars key, chars value, chars title, chars help, chars openlabel, chars closelabel);
+        static bool ShowWebShortcutDialog(chars key, chars value, chars title, chars help, chars openlabel, chars closelabel, chars extrakey = nullptr, chars extravalue = nullptr);
 
         /// @brief URL스키마의 내용을 체크
         /// @param schema : URL스키마(예: http, https, mailto)

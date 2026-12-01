@@ -525,7 +525,7 @@ namespace BOSS
                 return GetFileAttributesW(cached.c_str()) != INVALID_FILE_ATTRIBUTES;
             }
 
-            static bool SaveDesktopLink(chars title, chars key, chars value, bytes png, sint32 pngsize)
+            static bool SaveDesktopLink(chars title, chars key, chars value, bytes png, sint32 pngsize, chars extrakey, chars extravalue)
             {
                 std::wstring name = (wchars) WString::FromChars(title);
                 for(auto& c : name)
@@ -540,26 +540,44 @@ namespace BOSS
 
                 const std::wstring exe = ShortcutPath(Platform::Utility::GetProgramPath());
                 const std::wstring dir = ShortcutPath(Platform::Utility::GetProgramPath(true));
-                const std::wstring args = ShortcutArg((wchars) WString::FromChars(String("-") + key)) + L" "
+                std::wstring args = ShortcutArg((wchars) WString::FromChars(String("-") + key)) + L" "
                     + ShortcutArg((wchars) WString::FromChars(value));
+                if(extrakey && *extrakey)
+                    args += L" " + ShortcutArg((wchars) WString::FromChars(String("-") + extrakey)) + L" "
+                        + ShortcutArg((wchars) WString::FromChars(extravalue));
                 const std::wstring desktop = ShortcutPath(Platform::File::RootForDesktop());
                 if(exe.empty() || desktop.empty()) return false;
-                const std::wstring file = desktop + name + L".lnk";
+                std::wstring file = desktop + name + L".lnk";
                 const std::wstring staged = desktop + tag + L".lnk";
-                const bool existing = GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
+                bool existing = GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
 
                 IShellLinkW* link = nullptr;
                 HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link));
                 if(FAILED(hr)) return false;
                 IPersistFile* persist = nullptr;
                 hr = link->QueryInterface(IID_PPV_ARGS(&persist));
-                if(SUCCEEDED(hr) && existing)
+                const auto CheckExisting = [&]()->HRESULT
                 {
                     wchar_t oldExe[32768] = {}, oldArgs[32768] = {};
-                    hr = persist->Load(file.c_str(), STGM_READ);
-                    if(SUCCEEDED(hr)) hr = link->GetPath(oldExe, 32768, nullptr, SLGP_RAWPATH);
-                    if(SUCCEEDED(hr)) hr = link->GetArguments(oldArgs, 32768);
-                    if(SUCCEEDED(hr) && (_wcsicmp(oldExe, exe.c_str()) || oldArgs != args)) hr = E_ACCESSDENIED;
+                    HRESULT result = persist->Load(file.c_str(), STGM_READ);
+                    if(SUCCEEDED(result)) result = link->GetPath(oldExe, 32768, nullptr, SLGP_RAWPATH);
+                    if(SUCCEEDED(result)) result = link->GetArguments(oldArgs, 32768);
+                    if(SUCCEEDED(result) && (_wcsicmp(oldExe, exe.c_str()) || oldArgs != args)) return E_ACCESSDENIED;
+                    return result;
+                };
+                if(SUCCEEDED(hr) && existing)
+                {
+                    hr = CheckExisting();
+                    if(FAILED(hr) && extrakey && *extrakey)
+                    {
+                        // Keep the readable title unless another launch target already owns it.
+                        uint64 hash = 14695981039346656037ULL;
+                        for(wchar_t c : exe + L"\n" + args) hash = (hash ^ uint64(c)) * 1099511628211ULL;
+                        file = desktop + name + (wchars) WString::FromChars(
+                            String::Format(" (%016llx).lnk", (unsigned long long) hash));
+                        existing = GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
+                        hr = existing? CheckExisting() : S_OK;
+                    }
                 }
                 if(SUCCEEDED(hr)) hr = link->SetPath(exe.c_str());
                 if(SUCCEEDED(hr)) hr = link->SetWorkingDirectory(dir.c_str());
@@ -640,13 +658,15 @@ namespace BOSS
                 #endif
             }
 
-            bool Utility_CreateDesktopShortcut(chars title, chars key, chars value, bytes png, sint32 pngsize)
+            bool Utility_CreateDesktopShortcut(chars title, chars key, chars value, bytes png, sint32 pngsize, chars extrakey, chars extravalue)
             {
                 #if BOSS_WINDOWS
                     if(!title || !*title || !key || !*key || !value || !*value) return false;
+                    const bool extra = extrakey && *extrakey;
+                    if(extra? (!extravalue || !std::strcmp(key, extrakey)) : extravalue != nullptr) return false;
                     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
                     if(FAILED(init) && init != RPC_E_CHANGED_MODE) return false;
-                    const bool saved = SaveDesktopLink(title, key, value, png, pngsize);
+                    const bool saved = SaveDesktopLink(title, key, value, png, pngsize, extrakey, extravalue);
                     if(SUCCEEDED(init)) CoUninitialize();
                     return saved;
                 #else

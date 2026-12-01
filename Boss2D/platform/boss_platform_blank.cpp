@@ -723,7 +723,7 @@
             return String();
         }
 
-        bool Platform::Utility::CreateDesktopShortcut(chars title, chars key, chars value, chars iconasset)
+        bool Platform::Utility::CreateDesktopShortcut(chars title, chars key, chars value, chars iconasset, chars extrakey, chars extravalue)
         {
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
             return false;
@@ -744,7 +744,7 @@
             return PlatformImpl::Wrap::Utility_OpenWebPage(url, target);
         }
 
-        bool Platform::Utility::ShowWebShortcutDialog(chars key, chars value, chars title, chars help, chars openlabel, chars closelabel)
+        bool Platform::Utility::ShowWebShortcutDialog(chars key, chars value, chars title, chars help, chars openlabel, chars closelabel, chars extrakey, chars extravalue)
         {
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
             return false;
