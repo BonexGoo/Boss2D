@@ -522,14 +522,15 @@ public:
                 if(Scoped() && PipePath(pathname)) return String();
                 if(Scoped() && (Path==gDeckFilename || Path==gIndexFilename))
                 {
-                    const QString Name=CacheFolder(Url())+QString::fromStdString(Path);
-                    return QFileInfo(Name).isFile()? String(Name.toUtf8().constData()) : String();
+                    const auto Base = Url();
+                    const QString Name=CacheFolder(Base)+QString::fromStdString(Path);
+                    return QFileInfo(Name).isFile()? BossCachePath(Base, Path) : String();
                 }
                 AssetIndexFileInfo Info; std::string Base;
                 {auto& State=ST(); std::lock_guard<AssetWebMutex> Lock(State.mMutex);
                     auto It=State.mIndex.find(Path); if(It==State.mIndex.end()) return String();
                     Info=It->second; Base=State.mUrl;}
-                return String(CacheFile(Base,Path,Info).toUtf8().constData());
+                return CacheFile(Base,Path,Info).isEmpty()? String() : BossCachePath(Base, Path);
             #else
                 (void) pathname; return String();
             #endif
@@ -586,7 +587,7 @@ public:
                     const QString Name = Root + QString::fromStdString(Path);
                     if(!Base.empty() && CacheMatches(Root, Path, Info, Name))
                     {
-                        const String LocalName = Name.toUtf8().constData();
+                        const String LocalName = BossCachePath(Base, Path);
                         const sint32 Attr = Platform::File::GetAttributes(WString::FromChars(LocalName), size, ctime, atime, mtime);
                         if(Attr != -1 && (Attr & 0x10) == 0) return true;
                     }
@@ -732,13 +733,27 @@ public:
                 Name.replace(Name.size() - 1, 1, "%2E");
             return Name;
         }
+        static QString NativeCacheRoot()
+        {
+            QString Root = QString::fromUtf8((chars) Platform::File::RootForAssetsRem());
+            #if !BOSS_WINDOWS
+                // Q:/ is a Boss2D virtual drive, not a native Qt filesystem path.
+                if(Root.startsWith("Q:/")) Root.remove(0, 2);
+            #endif
+            return Root;
+        }
+        static String BossCachePath(const std::string& base, const std::string& path)
+        {
+            // Keep the original Boss2D root for Platform::File and Asset::GetFilePath.
+            return Platform::File::RootForAssetsRem() + CacheName(base).c_str() + "/" + path.c_str();
+        }
         static QString CacheFolder(const std::string& base)
         {
-            return QString::fromUtf8((chars) Platform::File::RootForAssetsRem()) + QString::fromStdString(CacheName(base)) + "/";
+            return NativeCacheRoot() + QString::fromStdString(CacheName(base)) + "/";
         }
         static bool MigrateCacheFolder(const std::string& base)
         {
-            const QString Root = QString::fromUtf8((chars) Platform::File::RootForAssetsRem());
+            const QString Root = NativeCacheRoot();
             const QString NewName = Root + QString::fromStdString(CacheName(base));
             if(QFileInfo(NewName).exists()) return QFileInfo(NewName).isDir();
 
