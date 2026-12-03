@@ -884,8 +884,17 @@
             return String();
         }
 
-        void Platform::Utility::SendRequest(chars url, RequestEventCB cb, payload data)
+        void Platform::Utility::SendRequest(chars url, RequestEventCB cb, payload data,
+            chars postdata, chars rawheader, sint32* httpstatus, sint32* responsesize)
         {
+            // POST/extended requests must still release their callback payload.
+            if(httpstatus) *httpstatus = 0;
+            if(responsesize) *responsesize = 0;
+            if(postdata || rawheader || httpstatus || responsesize)
+            {
+                if(cb) cb(data, nullptr);
+                return;
+            }
             BOSS_ASSERT("Further development is needed.", false);
         }
 

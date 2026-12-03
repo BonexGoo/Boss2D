@@ -4047,23 +4047,23 @@
     private slots:
         void OnConnected()
         {
-            Platform::BroadcastNotify("connected", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("connected", nullptr, NT_SocketReceive);
         }
         void OnDisconnected()
         {
-            Platform::BroadcastNotify("disconnected", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("disconnected", nullptr, NT_SocketReceive);
         }
         void OnReadyRead()
         {
-            Platform::BroadcastNotify("message", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("message", nullptr, NT_SocketReceive);
         }
         void OnWebConnected()
         {
-            Platform::BroadcastNotify("connected", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("connected", nullptr, NT_SocketReceive);
         }
         void OnWebDisconnected()
         {
-            Platform::BroadcastNotify("disconnected", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("disconnected", nullptr, NT_SocketReceive);
         }
         void OnWebTextMessageReceived(const QString& message)
         {
@@ -4072,7 +4072,7 @@
         void OnWebBinaryMessageReceived(const QByteArray& message)
         {
             m_wbytes += message;
-            Platform::BroadcastNotify("message", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("message", nullptr, NT_SocketReceive);
         }
 
     public:

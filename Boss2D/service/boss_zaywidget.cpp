@@ -155,7 +155,19 @@ namespace BOSS
         if(Asset::Exist(mZaySonAssetName, gAssetPath, &mZaySonFileSize, nullptr, nullptr, &mZaySonModifyTime))
         {
             Context Json(ST_Json, SO_NeedCopy, String::FromAsset(mZaySonAssetName, gAssetPath));
+            #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
+                // 최초 다운로드가 끝난 위젯은 로컬 파일의 실제 상태로 감시한다.
+                if(Asset::GetWebCachePrefix()[0])
+                    Asset::Exist(mZaySonAssetName, gAssetPath, &mZaySonFileSize, nullptr, nullptr, &mZaySonModifyTime);
+            #endif
             mZaySon.Load(mViewName, mDomHeader, Json);
+            #if (BOSS_WINDOWS || BOSS_LINUX || BOSS_MAC_OSX) && BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
+                if(!gAssetPath && Asset::GetWebCachePrefix()[0] && mZaySonAssetName.Left(5) != "main/")
+                {
+                    const String LocalWidget = Asset::GetFilePath(mZaySonAssetName);
+                    BOSS_TRACE("[ZayPro] WATCH: %s.pipe", (chars) LocalWidget);
+                }
+            #endif
         }
         else mZaySon.SetViewAndDom(mViewName, mDomHeader);
 
@@ -172,16 +184,44 @@ namespace BOSS
                     Self->mZaySonFileSize = FileSize;
                     Self->mZaySonModifyTime = ModifyTime;
                     Context Json(ST_Json, SO_NeedCopy, String::FromAsset(Self->mZaySonAssetName, gAssetPath));
+                    #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
+                        if(Asset::GetWebCachePrefix()[0])
+                            Asset::Exist(Self->mZaySonAssetName, gAssetPath, &Self->mZaySonFileSize, nullptr, nullptr, &Self->mZaySonModifyTime);
+                    #endif
                     Self->mZaySon.Reload(Json);
                     Platform::UpdateAllViews();
                 }
 
                 #if BOSS_WINDOWS || BOSS_LINUX || BOSS_MAC_OSX
-                // Pipe체크
-                if(!Asset::Exist(Self->mZaySonAssetName + ".pipe", gAssetPath, nullptr, nullptr, nullptr, &ModifyTime))
-                {
-                    if(Self->mPipeModifyTime != 0 || Self->mPipe)
+                // Pipe체크: 원격위젯은 실제 다운로드 파일 옆의 로컬 IPC파일을 직접 읽는다.
+                const String PipeAsset = Self->mZaySonAssetName + ".pipe";
+                String LocalPipe;
+                bool RemoteWidget = false;
+                #if BOSS_NEED_WEBFILES_ASSET && !BOSS_WASM
+                    RemoteWidget = (!gAssetPath && Asset::GetWebCachePrefix()[0] && Self->mZaySonAssetName.Left(5) != "main/");
+                    if(RemoteWidget)
                     {
+                        const String LocalWidget = Asset::GetFilePath(Self->mZaySonAssetName);
+                        if(LocalWidget.Length())
+                            LocalPipe = LocalWidget + ".pipe";
+                    }
+                #endif
+                bool PipeExists = false;
+                ModifyTime = 0;
+                if(RemoteWidget)
+                {
+                    if(LocalPipe.Length())
+                    {
+                        const sint32 Attr = Platform::File::GetAttributes(WString::FromChars(LocalPipe), nullptr, nullptr, nullptr, &ModifyTime);
+                        PipeExists = (Attr != -1 && (Attr & 0x10) == 0);
+                    }
+                }
+                else PipeExists = Asset::Exist(PipeAsset, gAssetPath, nullptr, nullptr, nullptr, &ModifyTime);
+                if(!PipeExists)
+                {
+                    if(Self->mPipeModifyTime != 0 || Self->mPipe || Self->mPipeName.Length())
+                    {
+                        BOSS_TRACE("[ZayPro] PIPE REMOVED: %s", (chars) (RemoteWidget? LocalPipe : PipeAsset));
                         ZayWidgetDOM::UnbindPipe(Self->mPipe);
                         Platform::Pipe::Close(Self->mPipe);
                         Self->mPipe = nullptr;
@@ -198,12 +238,14 @@ namespace BOSS
                     // 파이프파일이 갱신되면 새 파이프명을 읽는다.
                     // JSON이 아직 기록 중이거나 파이프명이 비어 있으면 수정시간을 확정하지 않아
                     // 다음 1초 주기에 다시 읽도록 한다.
-                    if(Self->mPipeModifyTime != ModifyTime)
+                    if(RemoteWidget || Self->mPipeModifyTime != ModifyTime || !Self->mPipeName.Length())
                     {
-                        Context Json(ST_Json, SO_NeedCopy, String::FromAsset(Self->mZaySonAssetName + ".pipe", gAssetPath));
+                        const String PipeText = RemoteWidget? String::FromFile(LocalPipe) : String::FromAsset(PipeAsset, gAssetPath);
+                        Context Json(ST_Json, SO_NeedCopy, PipeText);
                         const String PipeName = Json("pipe").GetText();
-                        if(0 < PipeName.Length())
+                        if(0 < PipeName.Length() && (Self->mPipeName != PipeName || Self->mPipeModifyTime != ModifyTime))
                         {
+                            BOSS_TRACE("[ZayPro] PIPE FOUND: %s / %s", (chars) (RemoteWidget? LocalPipe : PipeAsset), (chars) PipeName);
                             ZayWidgetDOM::UnbindPipe(Self->mPipe);
                             Platform::Pipe::Close(Self->mPipe);
                             Self->mPipe = nullptr;
@@ -223,6 +265,14 @@ namespace BOSS
                         ZayWidgetDOM::UnbindPipe(Self->mPipe);
                         Platform::Pipe::Close(Self->mPipe);
                         Self->mPipe = Platform::Pipe::Open(Self->mPipeName);
+                        // ZayPro가 서버이며 ZayApp은 반드시 클라이언트여야 한다.
+                        if(Self->mPipe && Platform::Pipe::IsServer(Self->mPipe))
+                        {
+                            Platform::Pipe::Close(Self->mPipe);
+                            Self->mPipe = nullptr;
+                            BOSS_TRACE("[ZayPro] WAIT SERVER: %s", (chars) Self->mPipeName);
+                        }
+                        else BOSS_TRACE("[ZayPro] OPEN CLIENT: %s / %s", (chars) Self->mPipeName, (Self->mPipe)? "opened" : "failed");
                         Self->mPipeBound = false;
                         Self->mPipeRetryMsec = NowMsec + 3000;
                     }
@@ -234,6 +284,7 @@ namespace BOSS
                     {
                         ZayWidgetDOM::BindPipe(Self->mPipe);
                         Self->mPipeBound = true;
+                        BOSS_TRACE("[ZayPro] CONNECTED: %s", (chars) Self->mPipeName);
 
                         // 연결 전까지 쌓인 송신내용은 연결된 뒤 전달한다.
                         for(sint32 i = 0, iend = Self->mPipeReservers.Count(); i < iend; ++i)

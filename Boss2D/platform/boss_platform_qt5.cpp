@@ -11,6 +11,9 @@
         #include <emscripten.h>
     #endif
     #include <format/boss_bmp.hpp>
+    #include <QNetworkAccessManager>
+    #include <QNetworkRequest>
+    #include <QNetworkReply>
 
     MainData* g_data = nullptr;
     QMainWindow* g_window = nullptr;
@@ -1517,9 +1520,94 @@
             return Clipboard->text(QClipboard::Clipboard).toUtf8().constData();
         }
 
-        void Platform::Utility::SendRequest(chars url, RequestEventCB cb, payload data)
+        void Platform::Utility::SendRequest(chars url, RequestEventCB cb, payload data,
+            chars postdata, chars rawheader, sint32* httpstatus, sint32* responsesize)
         {
-            BOSS_ASSERT("Further development is needed.", false);
+            if(httpstatus) *httpstatus = 0;
+            if(responsesize) *responsesize = 0;
+            if(postdata) BOSS_TRACE("[HTTP.POST] ENTER");
+            #if BOSS_WASM
+                // Native POST semantics (manual redirects and cookie isolation) are
+                // not guaranteed by the browser transport. Do not send credentials.
+                if(postdata)
+                {
+                    BOSS_TRACE("[HTTP.POST] REJECT: WASM not supported");
+                    if(cb) cb(data, nullptr);
+                    return;
+                }
+            #endif
+            static QNetworkAccessManager Manager;
+            QNetworkRequest NewRequest(QUrl(QString::fromUtf8(url)));
+            if(postdata)
+            {
+                NewRequest.setRawHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+                NewRequest.setRawHeader("Accept", "application/json");
+                NewRequest.setRawHeader("Cache-Control", "no-cache");
+                // Prevent forwarding a sensitive POST body to a redirect target.
+                #if QT_VERSION >= QT_VERSION_CHECK(5, 9, 0)
+                    NewRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+                #elif QT_VERSION >= QT_VERSION_CHECK(5, 6, 0)
+                    NewRequest.setAttribute(QNetworkRequest::FollowRedirectsAttribute, false);
+                #endif
+                NewRequest.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+                NewRequest.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+            }
+            if(rawheader)
+            {
+                const auto Headers = QByteArray(rawheader).split('\n');
+                for(const auto& Header : Headers)
+                {
+                    const auto Line = Header.trimmed();
+                    if(Line.isEmpty()) continue;
+                    const auto Colon = Line.indexOf(':');
+                    const auto Name = Line.left(Colon).trimmed();
+                    const auto Value = Line.mid(Colon + 1).trimmed();
+                    const auto Lower = Name.toLower();
+                    bool Valid = (0 < Colon && !Name.isEmpty() && !Value.contains('\r') && !Value.contains('\n'));
+                    for(const auto Ch : Name)
+                        if(!(('A' <= Ch && Ch <= 'Z') || ('a' <= Ch && Ch <= 'z') ||
+                            ('0' <= Ch && Ch <= '9') || Ch == '-')) Valid = false;
+                    if(!Valid || Lower == "host" || Lower == "content-length" ||
+                        Lower == "transfer-encoding" || Lower == "connection" ||
+                        (postdata && Lower == "cookie"))
+                    {
+                        if(postdata) BOSS_TRACE("[HTTP.POST] REJECT: invalid header");
+                        if(cb) cb(data, nullptr);
+                        return;
+                    }
+                    NewRequest.setRawHeader(Name, Value);
+                }
+            }
+            const bool IsPost = (postdata != nullptr);
+            if(IsPost) BOSS_TRACE("[HTTP.POST] dispatching POST");
+            QNetworkReply* Reply = IsPost? Manager.post(NewRequest, QByteArray(postdata)) : Manager.get(NewRequest);
+            if(IsPost) BOSS_TRACE("[HTTP.POST] POST dispatched");
+            if(IsPost || responsesize)
+                QTimer::singleShot(IsPost? 10000 : 30000, Reply, [Reply, IsPost]()->void
+                {
+                    if(!Reply->isFinished())
+                    {
+                        if(IsPost) BOSS_TRACE("[HTTP.POST] timeout after 10000ms; abort");
+                        else BOSS_TRACE("[HTTP.GET] timeout after 30000ms; abort");
+                        Reply->abort();
+                    }
+                });
+            QObject::connect(Reply, &QNetworkReply::finished,
+                [Reply, cb, data, IsPost, httpstatus, responsesize]()->void
+                {
+                    const sint32 HttpStatus = Reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                    if(httpstatus) *httpstatus = HttpStatus;
+                    const QByteArray NewBytes = Reply->readAll();
+                    if(IsPost) BOSS_TRACE("[HTTP.POST] FINISHED HTTP=%d QtError=%d bytes=%lld",
+                        HttpStatus, (sint32) Reply->error(), (sint64) NewBytes.size());
+                    // 기존 GET 콜백은 그대로 유지한다. POST/바이너리 GET은 성공 응답만 전달한다.
+                    const bool Success = (!IsPost && !responsesize) ||
+                        (Reply->error() == QNetworkReply::NoError && 200 <= HttpStatus && HttpStatus < 300 &&
+                            (!responsesize || (HttpStatus != 206 && NewBytes.size() <= 0x7FFFFFFF)));
+                    if(responsesize) *responsesize = Success? (sint32) NewBytes.size() : 0;
+                    if(cb) cb(data, Success? NewBytes.constData() : nullptr);
+                    Reply->deleteLater();
+                });
         }
 
         void Platform::Utility::SendAuthRequest(chars url, chars apikey, RequestEventCB cb, payload data)

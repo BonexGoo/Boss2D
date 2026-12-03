@@ -749,6 +749,89 @@ namespace BOSS
         return String(NewWords);
     }
 
+    String String::FromUnicodeString(chars text, sint32 length)
+    {
+        // Decode one Unicode escape at a time, preserving other text and escapes.
+        if(!text) return String();
+        if(length < 0) length = boss_strlen(text);
+
+        auto GetCode = [](chars code, uint32& value)->bool
+        {
+            value = 0;
+            for(sint32 i = 0; i < 4; ++i)
+            {
+                const char OneWord = code[i];
+                uint32 Hex;
+                if('0' <= OneWord && OneWord <= '9') Hex = OneWord - '0';
+                else if('A' <= OneWord && OneWord <= 'F') Hex = OneWord - 'A' + 10;
+                else if('a' <= OneWord && OneWord <= 'f') Hex = OneWord - 'a' + 10;
+                else return false;
+                value = (value << 4) | Hex;
+            }
+            return true;
+        };
+
+        chararray NewWords;
+        for(sint32 i = 0; i < length && text[i];)
+        {
+            if(text[i] == '\\' && 2 <= length - i && text[i + 1] == '\\')
+            {
+                // An escaped backslash is not the start of a Unicode escape.
+                NewWords.AtAdding() = text[i++];
+                NewWords.AtAdding() = text[i++];
+                continue;
+            }
+            if(text[i] == '\\' && 6 <= length - i && text[i + 1] == 'u')
+            {
+                uint32 Code = 0;
+                if(GetCode(text + i + 2, Code))
+                {
+                    sint32 UsedLength = 6;
+                    if(0xD800 <= Code && Code <= 0xDBFF)
+                    {
+                        // JSON uses two UTF-16 code units for supplementary characters.
+                        uint32 Low = 0;
+                        if(12 <= length - i && text[i + 6] == '\\' && text[i + 7] == 'u'
+                            && GetCode(text + i + 8, Low) && 0xDC00 <= Low && Low <= 0xDFFF)
+                        {
+                            Code = 0x10000 + ((Code - 0xD800) << 10) + (Low - 0xDC00);
+                            UsedLength = 12;
+                        }
+                    }
+                    // Keep NUL and unpaired surrogates in escaped form. String is NUL-terminated.
+                    if(Code && !(0xD800 <= Code && Code <= 0xDFFF))
+                    {
+                        if(Code < 0x80)
+                            NewWords.AtAdding() = (char) Code;
+                        else if(Code < 0x800)
+                        {
+                            NewWords.AtAdding() = (char) (0xC0 | (Code >> 6));
+                            NewWords.AtAdding() = (char) (0x80 | (Code & 0x3F));
+                        }
+                        else if(Code < 0x10000)
+                        {
+                            NewWords.AtAdding() = (char) (0xE0 | (Code >> 12));
+                            NewWords.AtAdding() = (char) (0x80 | ((Code >> 6) & 0x3F));
+                            NewWords.AtAdding() = (char) (0x80 | (Code & 0x3F));
+                        }
+                        else
+                        {
+                            NewWords.AtAdding() = (char) (0xF0 | (Code >> 18));
+                            NewWords.AtAdding() = (char) (0x80 | ((Code >> 12) & 0x3F));
+                            NewWords.AtAdding() = (char) (0x80 | ((Code >> 6) & 0x3F));
+                            NewWords.AtAdding() = (char) (0x80 | (Code & 0x3F));
+                        }
+                        i += UsedLength;
+                        continue;
+                    }
+                }
+            }
+            NewWords.AtAdding() = text[i++];
+        }
+        NewWords.AtAdding() = '\0';
+        return String(NewWords);
+    }
+
     String String::FromInteger(const sint32 value)
     {
         char Result[1024];

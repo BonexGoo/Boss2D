@@ -633,7 +633,15 @@ public:
         /// @param url : REST-API식 url요청("https://a.b.com/ask?aa=0&bb=1")
         /// @param cb : 응답이 도착할 콜백함수
         /// @param data : 콜백함수에 전달할 데이터
-        static void SendRequest(chars url, RequestEventCB cb, payload data = nullptr);
+        /// @param postdata : POST 본문(nullptr이면 GET, 빈 문자열이면 빈 POST)
+        /// @param rawheader : 추가 헤더정보("name:value", 여러 개는 줄바꿈으로 구분)
+        /// @param httpstatus : 응답 HTTP 상태코드(없으면 0), 콜백 완료까지 유효한 주소
+        /// @param responsesize : 응답의 실제 바이트 수(종료문자 제외, 실패 시 0), 콜백 완료까지 유효한 주소
+        /// @note responsesize를 지정하면 바이너리 응답도 받을 수 있다. 기존 GET 호출은 유지한다.
+        /// @note POST 또는 바이너리 요청 실패 시 text는 nullptr이다. 콜백 내에서만 응답 주소가 유효하다.
+        /// @note POST는 10초 제한, 리디렉션 및 자동 쿠키 전송/저장 없음
+        static void SendRequest(chars url, RequestEventCB cb, payload data = nullptr,
+            chars postdata = nullptr, chars rawheader = nullptr, sint32* httpstatus = nullptr, sint32* responsesize = nullptr);
 
         /// @brief URL로 인증식 네트워크요청 보내기
         /// @param url : REST-API식 url요청("https://a.b.com/ask?aa=0&bb=1")

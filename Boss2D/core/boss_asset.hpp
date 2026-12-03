@@ -50,7 +50,7 @@ namespace BOSS
         static chars GetWebFileUrl(chars filename);
 
         /// @brief 사이트별 파생리소스를 저장할 assets-rem 기준 캐시경로 얻기
-        /// @return URL해시/ 경로(사이트해제시 빈 문자열, 다음 동일함수 호출까지 유효, 해제금지)
+        /// @return 사이트별 캐시폴더/ 경로(사이트해제시 빈 문자열, 다음 동일함수 호출까지 유효, 해제금지)
         static chars GetWebCachePrefix();
 
         /// @brief 네이티브 파일 API에서 사용할 어셋의 실제 파일경로 얻기(웹어셋은 필요시 캐시에 다운로드)

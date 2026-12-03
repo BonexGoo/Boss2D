@@ -33,6 +33,7 @@
     #include <QStorageInfo>
     #include <QTextStream>
     #include <QRegularExpression>
+    #include <QCryptographicHash>
     #if BOSS_LINUX
         #include <unistd.h>
     #endif
@@ -1136,7 +1137,7 @@
                     {
                         const sint32 FileSize = Buffer::CountOf(NewBuffer);
                         executeJavascriptWithResult(frameId, (chars) String::Format("boss_readfile_return(%d,'%s');",
-                            CallID, AddOn::Ssl::ToBASE64((bytes) NewBuffer, FileSize)), "", "BossChannel");
+                            CallID, QByteArray((chars) NewBuffer, FileSize).toBase64().constData()), "", "BossChannel");
                         Buffer::Free(NewBuffer);
                     }
                     else executeJavascriptWithResult(frameId, (chars) String::Format(
@@ -1146,13 +1147,12 @@
                 {
                     const sint32 CallID = arguments.value(0).toInt();
                     const String FilePath = String("webpython/") + arguments.value(1).toString().toUtf8().constData();
-                    const String Base64 = arguments.value(2).toString().toUtf8().constData();
+                    const auto NewBytes = QByteArray::fromBase64(arguments.value(2).toString().toUtf8());
                     sint32 FileSize = 0;
-                    if(auto NewBuffer = AddOn::Ssl::FromBASE64(Base64))
+                    if(NewBytes.size() <= 0x7FFFFFFF)
                     if(auto NewAsset = Asset::OpenForWrite(FilePath, true))
                     {
-                        FileSize = Buffer::CountOf(NewBuffer);
-                        Asset::Write(NewAsset, (bytes) NewBuffer, FileSize);
+                        FileSize = Asset::Write(NewAsset, (bytes) NewBytes.constData(), (sint32) NewBytes.size());
                         Asset::Close(NewAsset);
                     }
                     executeJavascriptWithResult(frameId, (chars) String::Format(
@@ -1183,7 +1183,7 @@
                     {
                         const sint32 FileSize = Buffer::CountOf(NewBuffer);
                         executeJavascriptWithResult(frameId, (chars) String::Format("boss_hashfile_return(%d,'%s');",
-                            CallID, AddOn::Ssl::ToSHA256((bytes) NewBuffer, FileSize, true)), "", "BossChannel");
+                            CallID, QCryptographicHash::hash(QByteArray((chars) NewBuffer, FileSize), QCryptographicHash::Sha256).toBase64().constData()), "", "BossChannel");
                         Buffer::Free(NewBuffer);
                     }
                     else executeJavascriptWithResult(frameId, (chars) String::Format(
@@ -5651,23 +5651,23 @@
     private slots:
         void OnConnected()
         {
-            Platform::BroadcastNotify("connected", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("connected", nullptr, NT_SocketReceive);
         }
         void OnDisconnected()
         {
-            Platform::BroadcastNotify("disconnected", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("disconnected", nullptr, NT_SocketReceive);
         }
         void OnReadyRead()
         {
-            Platform::BroadcastNotify("message", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("message", nullptr, NT_SocketReceive);
         }
         void OnWebConnected()
         {
-            Platform::BroadcastNotify("connected", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("connected", nullptr, NT_SocketReceive);
         }
         void OnWebDisconnected()
         {
-            Platform::BroadcastNotify("disconnected", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("disconnected", nullptr, NT_SocketReceive);
         }
         void OnWebTextMessageReceived(const QString& message)
         {
@@ -5676,7 +5676,7 @@
         void OnWebBinaryMessageReceived(const QByteArray& message)
         {
             m_wbytes += message;
-            Platform::BroadcastNotify("message", nullptr, NT_SocketReceive, nullptr, true);
+            Platform::BroadcastNotify("message", nullptr, NT_SocketReceive);
         }
 
     public:

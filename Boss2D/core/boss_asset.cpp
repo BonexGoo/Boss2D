@@ -343,6 +343,14 @@ public:
         static bool Scoped() {return !gDeckFilename.empty();}
         static bool GeneratedPath(const std::string& path)
         {
+            #if !BOSS_WASM
+                const auto Base = Url();
+                if(Scoped() && !Base.empty())
+                {
+                    const std::string Prefix = CacheName(Base) + "/";
+                    if(path.compare(0, Prefix.size(), Prefix) == 0) return true;
+                }
+            #endif
             if(path.size() < 65 || path[64] != '/') return false;
             for(size_t i = 0; i < 64; ++i)
                 if(!('0' <= path[i] && path[i] <= '9') && !('a' <= path[i] && path[i] <= 'f')) return false;
@@ -385,8 +393,24 @@ public:
         {
             const auto Base = Url();
             if(Scoped() && !Base.empty())
-                return String((Hash(Base) + "/").c_str());
+            {
+                #if BOSS_WASM
+                    return String((Hash(Base) + "/").c_str());
+                #else
+                    return String((CacheName(Base) + "/").c_str());
+                #endif
+            }
             return String();
+        }
+        static bool WidgetPath(chars pathname)
+        {
+            const String Path = AssetIndexNormalizePath(pathname).c_str();
+            return Path.Right(4).CompareNoCase(".zay") == 0;
+        }
+        static bool PipePath(chars pathname)
+        {
+            const String Path = AssetIndexNormalizePath(pathname).c_str();
+            return Path.Right(5).CompareNoCase(".pipe") == 0;
         }
         static String UserPath(chars pathname)
         {
@@ -395,6 +419,14 @@ public:
                 bool Valid = false;
                 const std::string Path = AssetIndexNormalizePath(pathname, false, &Valid);
                 if(!Valid || Url().empty()) return String();
+                #if !BOSS_WASM
+                    // 편집용 위젯과 IPC 연결파일은 다운로드 캐시의 동일 경로를 사용한다.
+                    if(WidgetPath(pathname) || PipePath(pathname))
+                    {
+                        if(!SafeDiskPath(Path)) return String();
+                        return CachePrefix() + Path.c_str();
+                    }
+                #endif
                 return CachePrefix() + ".user/" + Path.c_str();
             }
             return String(pathname);
@@ -404,6 +436,7 @@ public:
             bool Valid = false;
             const std::string Path = AssetIndexNormalizePath(pathname, false, &Valid);
             if(!Valid || Path.empty() || GeneratedPath(Path)) return String();
+            if(Scoped() && PipePath(pathname)) return String();
             auto& State = StateForPath(pathname);
             std::string Base;
             {std::lock_guard<AssetWebMutex> Lock(State.mMutex);
@@ -413,6 +446,7 @@ public:
         }
         static bool Listed(chars pathname)
         {
+            if(Scoped() && PipePath(pathname)) return false;
             if(Scoped() && (AssetIndexNormalizePath(pathname)==gDeckFilename || AssetIndexNormalizePath(pathname)==gIndexFilename)) return true;
             AssetIndexFileInfo Info; return FindInfo(pathname, Info);
         }
@@ -468,6 +502,7 @@ public:
                 }
                 // Commit only after both manifests are valid. Never reuse a previous site's deck on failure.
                 #if !BOSS_WASM
+                    if(!MigrateCacheFolder(Base)) return false;
                     if(!SaveManifestPair(CacheFolder(Base), Manifest, DeckBytes)) return false;
                 #endif
                 auto& State = ST();
@@ -484,6 +519,7 @@ public:
                 bool Valid=false;
                 const std::string Path=AssetIndexNormalizePath(pathname,false,&Valid);
                 if(!Valid || Url().empty() || !EnsureIndex()) return String();
+                if(Scoped() && PipePath(pathname)) return String();
                 if(Scoped() && (Path==gDeckFilename || Path==gIndexFilename))
                 {
                     const QString Name=CacheFolder(Url())+QString::fromStdString(Path);
@@ -541,6 +577,22 @@ public:
             }
             AssetIndexFileInfo Info;
             if(!FindInfo(pathname, Info)) return false;
+            #if !BOSS_WASM
+                if(Scoped() && (size || ctime || atime || mtime))
+                {
+                    const std::string Path = AssetIndexNormalizePath(pathname);
+                    const std::string Base = Url();
+                    const QString Root = CacheFolder(Base);
+                    const QString Name = Root + QString::fromStdString(Path);
+                    if(!Base.empty() && CacheMatches(Root, Path, Info, Name))
+                    {
+                        const String LocalName = Name.toUtf8().constData();
+                        const sint32 Attr = Platform::File::GetAttributes(WString::FromChars(LocalName), size, ctime, atime, mtime);
+                        if(Attr != -1 && (Attr & 0x10) == 0) return true;
+                    }
+                }
+            #endif
+            // 미다운로드 파일의 존재 및 원본 정보는 인덱스로 판단한다.
             if(size) *size = Info.mSize;
             if(ctime) *ctime = Info.mCTime;
             if(atime) *atime = Info.mATime;
@@ -561,6 +613,7 @@ public:
                 for(const auto& Item : State.mIndex)
                 {
                     const std::string& Name = Item.first;
+                    if(Scoped() && PipePath(Name.c_str())) continue;
                     if(Name.compare(0, Path.size(), Path) == 0 &&
                         Name.find('/', Path.size()) == std::string::npos)
                         Names.push_back(Name.substr(Path.size()));
@@ -641,8 +694,74 @@ public:
             return true;
         }
         #if !BOSS_WASM
+        static std::string CacheName(const std::string& base, bool legacy = false)
+        {
+            const QUrl Root = QUrl::fromEncoded(QByteArray(base.c_str()), QUrl::StrictMode);
+            const auto Encode = [](const std::string& text, bool path)->std::string
+            {
+                static const char Hex[] = "0123456789ABCDEF";
+                std::string Result;
+                for(const unsigned char Ch : text)
+                {
+                    if(('a' <= Ch && Ch <= 'z') || ('0' <= Ch && Ch <= '9') || Ch == '-' || Ch == '.')
+                        Result += (char) Ch;
+                    else if(path && Ch == '/')
+                        Result += '_';
+                    else
+                    {
+                        Result += '%';
+                        Result += Hex[Ch >> 4];
+                        Result += Hex[Ch & 15];
+                    }
+                }
+                return Result;
+            };
+
+            // 사이트 경로의 대문자와 '_'를 이스케이프하여 Windows의 이름 충돌도 방지한다.
+            std::string Name = Encode(Root.host(QUrl::FullyEncoded).toLower().toUtf8().toStdString(), false);
+            if(Root.port() != -1)
+                Name += "~" + std::to_string(Root.port());
+            std::string Path = Root.path(QUrl::FullyEncoded).toUtf8().toStdString();
+            if(!Path.empty() && Path.back() == '/') Path.pop_back();
+            if(!Path.empty()) Name += Encode(Path, true);
+            // HTTP와 HTTPS는 같은 캐시를 공유한다. legacy는 이전 폴더를 찾을 때만 사용한다.
+            if(legacy && Root.scheme() == "http") Name += "~http";
+            if(Name.size() > 160) Name = Name.substr(0, 96) + "~" + Hash(legacy? base : Name);
+            if(Name.empty() || Name == "main" || !SafeDiskPath(Name)) Name = "~" + Name;
+            if(!Name.empty() && Name.back() == '.')
+                Name.replace(Name.size() - 1, 1, "%2E");
+            return Name;
+        }
         static QString CacheFolder(const std::string& base)
-        {return QString::fromUtf8((chars)Platform::File::RootForAssetsRem()) + QString::fromStdString(Hash(base)) + "/";}
+        {
+            return QString::fromUtf8((chars) Platform::File::RootForAssetsRem()) + QString::fromStdString(CacheName(base)) + "/";
+        }
+        static bool MigrateCacheFolder(const std::string& base)
+        {
+            const QString Root = QString::fromUtf8((chars) Platform::File::RootForAssetsRem());
+            const QString NewName = Root + QString::fromStdString(CacheName(base));
+            if(QFileInfo(NewName).exists()) return QFileInfo(NewName).isDir();
+
+            QUrl Other = QUrl::fromEncoded(QByteArray(base.c_str()), QUrl::StrictMode);
+            Other.setScheme(Other.scheme() == "http"? "https" : "http");
+            const std::string OtherBase = Other.toEncoded().toStdString();
+            const QString OldNames[] =
+            {
+                Root + QString::fromStdString(CacheName(base, true)),
+                Root + QString::fromStdString(CacheName(OtherBase, true)),
+                Root + QString::fromStdString(Hash(base)),
+                Root + QString::fromStdString(Hash(OtherBase))
+            };
+            for(const auto& OldName : OldNames)
+            {
+                if(OldName == NewName || !QFileInfo(OldName).isDir()) continue;
+                // 기존 작업물을 합치거나 삭제하지 않고 첫 번째 기존 폴더만 이전한다.
+                if(QDir().rename(OldName, NewName)) return true;
+                BOSS_TRACE("[AssetWeb] Cache folder migration failed: %s", OldName.toUtf8().constData());
+                return false;
+            }
+            return true;
+        }
         static bool SaveAtomic(const QString& name,const char* data,qint64 size)
         {
             if(!QDir().mkpath(QFileInfo(name).absolutePath())) return false;
@@ -674,26 +793,39 @@ public:
             }
             return true;
         }
+        static QByteArray CacheStamp(const AssetIndexFileInfo& info)
+        {
+            // 서버 원본의 정보만 기록한다. 로컬 파일의 크기와 수정시간은 비교하지 않는다.
+            return QByteArray::number(qulonglong(info.mSize)) + ':' +
+                QByteArray::number(qulonglong(info.mMTime)) + ':' + QByteArray::number(qulonglong(info.mCTime));
+        }
+        static bool CacheMatches(const QString& root, const std::string& path, const AssetIndexFileInfo& info, const QString& name)
+        {
+            if(!SafeDiskPath(path) || !QFileInfo(name).isFile()) return false;
+            QFile StampFile(root + ".cache/" + QString::fromStdString(Hash(path)) + ".stamp");
+            if(!StampFile.open(QIODevice::ReadOnly)) return false;
+            const QByteArray Stamp = CacheStamp(info);
+            const QByteArray SavedStamp = StampFile.readAll();
+            if(SavedStamp == Stamp) return true;
+            // 기존 4항목 스탬프의 마지막 항목(다운로드 크기)은 무시한다.
+            if(SavedStamp.startsWith(Stamp + ':'))
+            {
+                bool Valid = false;
+                SavedStamp.mid(Stamp.size() + 1).toULongLong(&Valid);
+                return Valid;
+            }
+            return false;
+        }
         static QString CacheFile(const std::string& base,const std::string& path,const AssetIndexFileInfo& info)
         {
-            if(base.empty() || !SafeDiskPath(path)) return QString();
+            if(base.empty() || !SafeDiskPath(path) || PipePath(path.c_str())) return QString();
             static AssetWebMutex CacheMutex;
             std::lock_guard<AssetWebMutex> Guard(CacheMutex);
             const QString Root = CacheFolder(base);
             const QString Name = Root + QString::fromStdString(path);
             const QString Meta = Root + ".cache/" + QString::fromStdString(Hash(path)) + ".stamp";
-            const QByteArray Stamp = QByteArray::number(qulonglong(info.mSize)) + ':' +
-                QByteArray::number(qulonglong(info.mMTime)) + ':' + QByteArray::number(qulonglong(info.mCTime));
-            const QFileInfo CachedFile(Name);
-            QFile StampFile(Meta);
-            if(CachedFile.isFile() && StampFile.open(QIODevice::ReadOnly))
-            {
-                const QByteArray SavedStamp = StampFile.readAll();
-                // 인덱스 서명과 실제 저장길이를 함께 확인하고, 기존 3항목 스탬프도 호환한다.
-                if(SavedStamp == Stamp + ':' + QByteArray::number(CachedFile.size()) ||
-                    (SavedStamp == Stamp && uint64(CachedFile.size()) == info.mSize)) return Name;
-            }
-            StampFile.close();
+            const QByteArray Stamp = CacheStamp(info);
+            if(CacheMatches(Root, path, info, Name)) return Name;
             AssetWebFileData File; sint32 Status=0;
             const auto Url = ResolveUrl(base,path);
             if(Url.empty() || !Download(Url + "?v=" + std::to_string(info.mMTime) + "_" + std::to_string(info.mCTime),File,Status)) return QString();
@@ -702,9 +834,21 @@ public:
                 BOSS_TRACE("[AssetWeb] Index size differs: %s (index=%llu, downloaded=%d). Using downloaded bytes.",
                     path.c_str(), (unsigned long long) info.mSize, File.mSize);
             }
-            // 줄바꿈 변환 등으로 크기가 달라도 받은 파일을 사용하며, 다음에는 실제 길이로 캐시를 검증한다.
-            const QByteArray SavedStamp = Stamp + ':' + QByteArray::number(File.mSize);
-            if(!SaveAtomic(Name,(const char*)File.mData,File.mSize) || !SaveAtomic(Meta,SavedStamp.constData(),SavedStamp.size())) return QString();
+            // 서버의 원본 정보가 바뀌어 위젯을 교체할 때는 직전 로컬 파일을 보존한다.
+            if(WidgetPath(path.c_str()) && QFileInfo(Name).isFile())
+            {
+                QFile Previous(Name);
+                if(!Previous.open(QIODevice::ReadOnly)) return QString();
+                const QByteArray PreviousBytes = Previous.readAll();
+                if(Previous.error() != QFileDevice::NoError) return QString();
+                Previous.close();
+                if(PreviousBytes != QByteArray((const char*) File.mData, File.mSize))
+                {
+                    const QString Backup = Root + ".cache/" + QString::fromStdString(Hash(path)) + ".previous.zay";
+                    if(!SaveAtomic(Backup, PreviousBytes.constData(), PreviousBytes.size())) return QString();
+                }
+            }
+            if(!SaveAtomic(Name, (const char*) File.mData, File.mSize) || !SaveAtomic(Meta, Stamp.constData(), Stamp.size())) return QString();
             return Name;
         }
         #endif
@@ -750,6 +894,7 @@ public:
         }
         static bool FindInfo(chars pathname, AssetIndexFileInfo& info)
         {
+            if(Scoped() && PipePath(pathname)) return false;
             bool Valid = false;
             const std::string Path = AssetIndexNormalizePath(pathname, false, &Valid);
             auto& State = StateForPath(pathname);
@@ -862,8 +1007,12 @@ public:
                 std::lock_guard<AssetWebMutex> Lock(State.mMutex);
                 Base = State.mUrl;
             }
-            const std::string Url = ResolveUrl(Base, Path);
+            std::string Url = ResolveUrl(Base, Path);
             if(Url.empty()) return nullptr;
+            #if BOSS_WASM
+                // 인덱스의 파일정보를 URL에 반영하여 이전 배포본의 HTTP 캐시와 구분한다.
+                Url += "?v=" + std::to_string(Info.mMTime) + "_" + std::to_string(Info.mCTime) + "_" + std::to_string(Info.mSize);
+            #endif
 
             // 존재여부는 인덱스로 판단한다. 다운로드 성공/실패 결과는 재사용하지 않는다.
             auto File = std::make_shared<AssetWebFileData>();
@@ -874,6 +1023,11 @@ public:
                 BOSS_TRACE("Web asset listed in index but load failed (%d): %s", Status, Url.c_str());
                 return nullptr;
             }
+            #if BOSS_WASM
+                if(Path == "main/widget/main.zay" || Path == "main/widget/main.json")
+                    BOSS_TRACE("[AssetWeb] Runtime asset: %s, HTTP=%d, size=%d, index size=%llu",
+                        Url.c_str(), Status, File->mSize, (unsigned long long) Info.mSize);
+            #endif
             return File;
         }
 
@@ -1728,6 +1882,11 @@ namespace BOSS
             if(AssetWebReadFileClass::Routed(Filename))
             {
                 if(AssetWebReadFileClass::Url().empty()) return FilePath;
+                if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::WidgetPath(Filename))
+                {
+                    FilePath = AssetWebReadFileClass::NativePath(Filename);
+                    return FilePath;
+                }
                 const String UserName = AssetWebReadFileClass::UserPath(Filename);
                 if(!UserName.Length()) return FilePath;
                 const String UserFile = Platform::File::RootForAssetsRem() + UserName;
@@ -1814,6 +1973,10 @@ namespace BOSS
             if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::AppPath(filename))
             {
                 if(AssetWebReadFileClass::Url().empty()) return false;
+                #if !BOSS_WASM
+                    if(AssetWebReadFileClass::WidgetPath(filename))
+                        return AssetWebReadFileClass::Exist(filename, size, ctime, atime, mtime);
+                #endif
                 const String UserName = AssetWebReadFileClass::UserPath(filename);
                 if(!UserName.Length()) return false;
                 #if BOSS_NEED_EMBEDDED_CACHE
@@ -1865,6 +2028,10 @@ namespace BOSS
             if(AssetWebReadFileClass::Scoped() && AssetWebReadFileClass::AppPath(filename))
             {
                 if(AssetWebReadFileClass::Url().empty()) return nullptr;
+                #if !BOSS_WASM
+                    if(AssetWebReadFileClass::WidgetPath(filename))
+                        return (id_asset_read) AssetWebReadFileClass::Create(filename);
+                #endif
                 const String UserName = AssetWebReadFileClass::UserPath(filename);
                 if(!UserName.Length()) return nullptr;
                 if(!originalonly)
@@ -1875,6 +2042,7 @@ namespace BOSS
                         if(auto Asset = AssetReadFileClass::Create(Platform::File::RootForAssetsRem() + UserName)) return (id_asset_read) Asset;
                     #endif
                 }
+                if(AssetWebReadFileClass::PipePath(filename)) return nullptr;
                 return (id_asset_read) AssetWebReadFileClass::Create(filename);
             }
         #endif

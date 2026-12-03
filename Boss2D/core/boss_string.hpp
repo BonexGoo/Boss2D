@@ -295,6 +295,12 @@ namespace BOSS
         /// @return 객체
         static String FromUrlString(chars text, sint32 length = -1);
 
+        /// @brief 컨버팅식 객체생성(Unicode Escape 스트링을 UTF-8로 변환)
+        /// @param text : 변환할 스트링(\uXXXX 및 UTF-16 surrogate pair 지원)
+        /// @param length : 적용할 길이(-1이면 자동설정)
+        /// @return 객체(잘못된 Escape 및 NUL Escape는 원문 유지)
+        static String FromUnicodeString(chars text, sint32 length = -1);
+
         /// @brief 정수식 객체생성(sint32)
         /// @param value : 컨버팅할 정수
         /// @return 객체
