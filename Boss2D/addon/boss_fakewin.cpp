@@ -1493,12 +1493,69 @@ extern "C" DWORD boss_fakewin_GetCurrentDirectoryW(DWORD nBufferLength, LPWSTR l
         lpCriticalSection->LockCount--;
     }
 
+    #if BOSS_ANDROID
+        static const struct {int Native; int Winsock;} gAndroidSocketErrors[] = {
+            {EINTR, WSAEINTR},
+            {EBADF, WSAEBADF},
+            {EACCES, WSAEACCES},
+            {EINVAL, WSAEINVAL},
+            {EMFILE, WSAEMFILE},
+            {EFAULT, WSAEFAULT},
+            {EWOULDBLOCK, WSAEWOULDBLOCK},
+            {EINPROGRESS, WSAEINPROGRESS},
+            {EALREADY, WSAEALREADY},
+            {ENOTSOCK, WSAENOTSOCK},
+            {EDESTADDRREQ, WSAEDESTADDRREQ},
+            {EMSGSIZE, WSAEMSGSIZE},
+            {EPROTOTYPE, WSAEPROTOTYPE},
+            {ENOPROTOOPT, WSAENOPROTOOPT},
+            {EPROTONOSUPPORT, WSAEPROTONOSUPPORT},
+            {ESOCKTNOSUPPORT, WSAESOCKTNOSUPPORT},
+            {EOPNOTSUPP, WSAEOPNOTSUPP},
+            {EPFNOSUPPORT, WSAEPFNOSUPPORT},
+            {EAFNOSUPPORT, WSAEAFNOSUPPORT},
+            {EADDRINUSE, WSAEADDRINUSE},
+            {EADDRNOTAVAIL, WSAEADDRNOTAVAIL},
+            {ENETDOWN, WSAENETDOWN},
+            {ENETUNREACH, WSAENETUNREACH},
+            {ENETRESET, WSAENETRESET},
+            {ECONNABORTED, WSAECONNABORTED},
+            {ECONNRESET, WSAECONNRESET},
+            {ENOBUFS, WSAENOBUFS},
+            {EISCONN, WSAEISCONN},
+            {ENOTCONN, WSAENOTCONN},
+            {ESHUTDOWN, WSAESHUTDOWN},
+            {ETOOMANYREFS, WSAETOOMANYREFS},
+            {ETIMEDOUT, WSAETIMEDOUT},
+            {ECONNREFUSED, WSAECONNREFUSED},
+            {ELOOP, WSAELOOP},
+            {ENAMETOOLONG, WSAENAMETOOLONG},
+            {EHOSTDOWN, WSAEHOSTDOWN},
+            {EHOSTUNREACH, WSAEHOSTUNREACH},
+            {ENOTEMPTY, WSAENOTEMPTY},
+            {EPROCLIM, WSAEPROCLIM},
+            {EUSERS, WSAEUSERS},
+            {EDQUOT, WSAEDQUOT},
+            {ESTALE, WSAESTALE},
+            {EREMOTE, WSAEREMOTE},
+        };
+    #endif
+
     extern "C" int boss_fakewin_WSAGetLastError()
     {
         sint32 ErrorCode = boss_geterrno();
-        if(EINTR <= ErrorCode && ErrorCode <= EREMOTE)
-            ErrorCode += 10000;
-        else ErrorCode = 0;
+        #if BOSS_ANDROID
+            for(const auto& CurError : gAndroidSocketErrors)
+                if(CurError.Native == ErrorCode)
+                {
+                    ErrorCode = CurError.Winsock;
+                    break;
+                }
+        #else
+            if(EINTR <= ErrorCode && ErrorCode <= EREMOTE)
+                ErrorCode += 10000;
+            else ErrorCode = 0;
+        #endif
         BOSS_SOCKET_TRACE("########## WSAGetLastError(%d)", ErrorCode);
         return ErrorCode;
     }
@@ -1506,9 +1563,19 @@ extern "C" DWORD boss_fakewin_GetCurrentDirectoryW(DWORD nBufferLength, LPWSTR l
     extern "C" void boss_fakewin_WSASetLastError(int iError)
     {
         BOSS_SOCKET_TRACE("########## WSASetLastError(%d)", iError);
-        if(10000 <= iError)
-            boss_seterrno(iError - 10000);
-        else boss_seterrno(iError);
+        #if BOSS_ANDROID
+            for(const auto& CurError : gAndroidSocketErrors)
+                if(CurError.Winsock == iError)
+                {
+                    iError = CurError.Native;
+                    break;
+                }
+            boss_seterrno(iError);
+        #else
+            if(10000 <= iError)
+                boss_seterrno(iError - 10000);
+            else boss_seterrno(iError);
+        #endif
     }
 
     extern "C" int boss_fakewin_WSACleanup()
@@ -2310,6 +2377,9 @@ extern "C" DWORD boss_fakewin_GetCurrentDirectoryW(DWORD nBufferLength, LPWSTR l
     }
     extern "C" char* boss_fakewin_strerror(int errnum)
     {
+        #if BOSS_ANDROID
+            return strerror(errnum);
+        #else
         static String Result;
         switch(errnum)
         {
@@ -2395,6 +2465,7 @@ extern "C" DWORD boss_fakewin_GetCurrentDirectoryW(DWORD nBufferLength, LPWSTR l
         default: Result = ""; break;
         }
         return (char*)(chars) Result;
+        #endif
     }
     extern "C" errno_t boss_fakewin_strerror_s(char *buf, rsize_t bufsz, errno_t errnum)
     {

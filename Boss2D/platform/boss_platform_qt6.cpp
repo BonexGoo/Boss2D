@@ -22,6 +22,10 @@
     #include <format/boss_bmp.hpp>
 
     #if BOSS_ANDROID
+        #include <QCoreApplication>
+        #include <QJniEnvironment>
+        #include <QJniObject>
+
         static JavaVM* g_jvm = nullptr;
         jint JNI_OnLoad(JavaVM* vm, void*)
         {
@@ -32,21 +36,24 @@
 
         JNIEnv* GetAndroidJNIEnv()
         {
-            static QAndroidJniEnvironment g_environment;
-            return g_environment;
+            return QJniEnvironment::getJniEnv();
         }
         jobject GetAndroidApplicationActivity()
         {
-            QAndroidJniObject Activity = QtAndroid::androidActivity();
-            return GetAndroidJNIEnv()->NewGlobalRef(Activity.object());
+            if(!QNativeInterface::QAndroidApplication::isActivityContext())
+                return nullptr;
+            QJniObject Activity = QNativeInterface::QAndroidApplication::context();
+            JNIEnv* Env = GetAndroidJNIEnv();
+            return (Env && Activity.isValid())? Env->NewGlobalRef(Activity.object()) : nullptr;
         }
         void SetAndroidApplicationActivity(jobject activity)
         {
         }
         jobject GetAndroidApplicationContext()
         {
-            QAndroidJniObject Context = QtAndroid::androidContext();
-            return GetAndroidJNIEnv()->NewGlobalRef(Context.object());
+            QJniObject Context = QNativeInterface::QAndroidApplication::context();
+            JNIEnv* Env = GetAndroidJNIEnv();
+            return (Env && Context.isValid())? Env->NewGlobalRef(Context.object()) : nullptr;
         }
         void SetAndroidApplicationContext(jobject context)
         {

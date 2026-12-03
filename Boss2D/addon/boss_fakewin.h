@@ -196,7 +196,7 @@
     typedef unsigned int u_int;
     typedef unsigned long u_long;
     typedef int errno_t;
-    #if !BOSS_LINUX & !BOSS_WASM
+    #if !BOSS_LINUX & !BOSS_WASM & !BOSS_ANDROID
         typedef unsigned short mode_t;
     #endif
     typedef unsigned int _dev_t;
@@ -512,6 +512,11 @@
     #define _mktemp_s boss_fakewin_mktemp_s
     #define _wgetenv boss_fakewin_wgetenv
     #define _wgetcwd boss_fakewin_wgetcwd
+    #if BOSS_ANDROID
+        #undef FD_SET
+        #undef FD_ZERO
+        #undef FD_ISSET
+    #endif
     #define FD_SET boss_fakewin_FD_SET
     #define FD_ZERO boss_fakewin_FD_ZERO
     #define FD_ISSET boss_fakewin_FD_ISSET
@@ -1050,6 +1055,12 @@
     #define FILE_FLAG_OPEN_REPARSE_POINT     0x00200000
     #define FILE_FLAG_BACKUP_SEMANTICS       0x02000000
     #define INVALID_FILE_ATTRIBUTES          ((DWORD)-1)
+    #if BOSS_ANDROID
+        #undef S_IFDIR
+        #undef S_IFREG
+        #undef S_IREAD
+        #undef S_IWRITE
+    #endif
     #define S_IFDIR                          0x4000          /* directory */
     #define S_IFREG                          0x8000          /* regular */
     #define S_IREAD                          0x0100          /* read permission, owner */
@@ -1068,6 +1079,16 @@
     #define O_BINARY                         0x8000
     #define O_NOINHERIT                      0x0080
     #define O_TEMPORARY                      0x0040  /* temporary file bit */
+    #if BOSS_ANDROID
+        #undef O_RDONLY
+        #undef O_WRONLY
+        #undef O_RDWR
+        #undef O_APPEND
+        #undef O_CREAT
+        #undef O_TRUNC
+        #undef O_EXCL
+        #undef O_CLOEXEC
+    #endif
     #define O_RDONLY                         0x0000
     #define O_WRONLY                         0x0001  /* open for writing only */
     #define O_RDWR                           0x0002
@@ -1184,6 +1205,33 @@
     #define LDAP_SCOPE_SUBTREE               0x02
 #ifndef RC_INVOKED
     #define _SECURECRT_ERRCODE_VALUES_DEFINED
+    #if BOSS_ANDROID
+        // Keep native errno values; reserve compatibility-only values outside the Linux errno range.
+        #ifndef EPROCLIM
+            #define EPROCLIM 4163
+        #endif
+        #ifndef EBADRPC
+            #define EBADRPC 4168
+        #endif
+        #ifndef ERPCMISMATCH
+            #define ERPCMISMATCH 4169
+        #endif
+        #ifndef EPROGUNAVAIL
+            #define EPROGUNAVAIL 4170
+        #endif
+        #ifndef EPROGMISMATCH
+            #define EPROGMISMATCH 4171
+        #endif
+        #ifndef EPROCUNAVAIL
+            #define EPROCUNAVAIL 4172
+        #endif
+        #ifndef EFTYPE
+            #define EFTYPE 4175
+        #endif
+        #ifndef STRUNCATE
+            #define STRUNCATE 4176
+        #endif
+    #else
     #define    EPERM                             1        /* Operation not permitted */
     #define    ENOENT                            2        /* No such file or directory */
     #define    ESRCH                             3        /* No such process */
@@ -1266,6 +1314,7 @@
     #define    EFTYPE                           79        /* Inappropriate file type or format */
     #define EILSEQ                           42
     #define STRUNCATE                        80
+    #endif
 #endif
 #ifndef sys_nerr
     #define sys_nerr                         EILSEQ

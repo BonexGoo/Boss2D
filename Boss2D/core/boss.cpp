@@ -460,7 +460,7 @@ public:
             {
                 fseek((FILE*) mFilePointer, 0, SEEK_END);
                 #if BOSS_X64
-                    #if BOSS_LINUX
+                    #if BOSS_LINUX || BOSS_ANDROID
                         mFileSize = ftello64((FILE*) mFilePointer);
                     #else
                         mFileSize = _ftelli64((FILE*) mFilePointer);
@@ -1174,8 +1174,18 @@ extern "C" int boss_bind(int sockfd, const void* addr, int addrlen)
 
 extern "C" int boss_accept(int sockfd, void* addr, int* addrlen)
 {
-    #if BOSS_WINDOWS | BOSS_ANDROID
+    #if BOSS_WINDOWS
         return accept(sockfd, (struct sockaddr*) addr, addrlen);
+    #elif BOSS_ANDROID
+        if(addrlen && *addrlen < 0)
+        {
+            errno = EINVAL;
+            return -1;
+        }
+        socklen_t NativeLength = (addrlen)? (socklen_t) *addrlen : 0;
+        const int Result = accept(sockfd, (struct sockaddr*) addr, addrlen? &NativeLength : nullptr);
+        if(0 <= Result && addrlen) *addrlen = (int) NativeLength;
+        return Result;
     #else
         return accept(sockfd, (struct sockaddr*) addr, (socklen_t*) addrlen);
     #endif
@@ -1193,8 +1203,18 @@ extern "C" int boss_shutdown(int sockfd, int how)
 
 extern "C" int boss_getsockopt(int sockfd, int level, int optname, void* optval, int* optlen)
 {
-    #if BOSS_WINDOWS | BOSS_ANDROID
+    #if BOSS_WINDOWS
         return getsockopt(sockfd, level, optname, (char*) optval, optlen);
+    #elif BOSS_ANDROID
+        if(optlen && *optlen < 0)
+        {
+            errno = EINVAL;
+            return -1;
+        }
+        socklen_t NativeLength = (optlen)? (socklen_t) *optlen : 0;
+        const int Result = getsockopt(sockfd, level, optname, optval, optlen? &NativeLength : nullptr);
+        if(0 <= Result && optlen) *optlen = (int) NativeLength;
+        return Result;
     #else
         return getsockopt(sockfd, level, optname, optval, (socklen_t*) optlen);
     #endif
@@ -1211,8 +1231,18 @@ extern "C" int boss_setsockopt(int sockfd, int level, int optname, const void* o
 
 extern "C" int boss_getsockname(int sockfd, void* addr, int* addrlen)
 {
-    #if BOSS_WINDOWS | BOSS_ANDROID
+    #if BOSS_WINDOWS
         return getsockname(sockfd, (struct sockaddr*) addr, addrlen);
+    #elif BOSS_ANDROID
+        if(addrlen && *addrlen < 0)
+        {
+            errno = EINVAL;
+            return -1;
+        }
+        socklen_t NativeLength = (addrlen)? (socklen_t) *addrlen : 0;
+        const int Result = getsockname(sockfd, (struct sockaddr*) addr, addrlen? &NativeLength : nullptr);
+        if(0 <= Result && addrlen) *addrlen = (int) NativeLength;
+        return Result;
     #else
         return getsockname(sockfd, (struct sockaddr*) addr, (socklen_t*) addrlen);
     #endif
@@ -1220,8 +1250,18 @@ extern "C" int boss_getsockname(int sockfd, void* addr, int* addrlen)
 
 extern "C" int boss_getpeername(int sockfd, void* addr, int* addrlen)
 {
-    #if BOSS_WINDOWS | BOSS_ANDROID
+    #if BOSS_WINDOWS
         return getpeername(sockfd, (struct sockaddr*) addr, addrlen);
+    #elif BOSS_ANDROID
+        if(addrlen && *addrlen < 0)
+        {
+            errno = EINVAL;
+            return -1;
+        }
+        socklen_t NativeLength = (addrlen)? (socklen_t) *addrlen : 0;
+        const int Result = getpeername(sockfd, (struct sockaddr*) addr, addrlen? &NativeLength : nullptr);
+        if(0 <= Result && addrlen) *addrlen = (int) NativeLength;
+        return Result;
     #else
         return getpeername(sockfd, (struct sockaddr*) addr, (socklen_t*) addrlen);
     #endif
@@ -1238,8 +1278,18 @@ extern "C" boss_ssize_t boss_recv(int sockfd, void* buf, boss_size_t len, int fl
 
 extern "C" boss_ssize_t boss_recvfrom(int sockfd, void* buf, boss_size_t len, int flags, void* src_addr, int* addrlen)
 {
-    #if BOSS_WINDOWS | BOSS_ANDROID
+    #if BOSS_WINDOWS
         return recvfrom(sockfd, (char*) buf, len, flags, (struct sockaddr*) src_addr, addrlen);
+    #elif BOSS_ANDROID
+        if(addrlen && *addrlen < 0)
+        {
+            errno = EINVAL;
+            return -1;
+        }
+        socklen_t NativeLength = (addrlen)? (socklen_t) *addrlen : 0;
+        const ssize_t Result = recvfrom(sockfd, buf, len, flags, (struct sockaddr*) src_addr, addrlen? &NativeLength : nullptr);
+        if(0 <= Result && addrlen) *addrlen = (int) NativeLength;
+        return Result;
     #else
         return recvfrom(sockfd, buf, len, flags, (struct sockaddr*) src_addr, (socklen_t*) addrlen);
     #endif

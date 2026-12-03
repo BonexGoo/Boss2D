@@ -20,7 +20,7 @@ bool __LINK_ADDON_ZIP__() {return true;} // 링크옵션 /OPT:NOREF가 안되서
 
 extern "C"
 {
-    #if !BOSS_LINUX & !BOSS_WINDOWS_MINGW
+    #if !BOSS_LINUX & !BOSS_WINDOWS_MINGW & !BOSS_ANDROID
         extern const char* strstr(const char*, char const* const);
     #endif
 }
@@ -126,6 +126,10 @@ namespace BOSS
 #endif
 
 // added 2013.12.12
+#undef MAX_PATH
+#undef DECLARE_HANDLE
+#undef ZeroMemory
+#undef _T
 #define MAX_PATH 1024
 #define DECLARE_HANDLE(name) typedef void* name;
 #define Int32x32To64(a, b)  ((LONGLONG)(((LONGLONG)((long)(a))) * ((long)(b))))
@@ -1795,16 +1799,16 @@ uInt *v)               // working area: values in order of bit length
   uInt f;                         // i repeats in table every f entries 
   int g;                          // maximum code length 
   int h;                          // table level 
-  register uInt i;                // counter, current code 
-  register uInt j;                // counter
-  register int k;                 // number of bits in current code 
+  uInt i;                // counter, current code 
+  uInt j;                // counter
+  int k;                 // number of bits in current code 
   int l;                          // bits per table (returned in m) 
   uInt mask;                      // (1 << w) - 1, to avoid cc -O bug on HP 
-  register uInt *p;               // pointer into c[], b[], or v[]
+  uInt *p;               // pointer into c[], b[], or v[]
   inflate_huft *q;                // points to current table 
   struct inflate_huft_s r;        // table entry for structure assignment 
   inflate_huft *u[BMAX];          // table stack 
-  register int w;                 // bits before this table == (l * h) 
+  int w;                 // bits before this table == (l * h) 
   uInt x[BMAX+1];                 // bit offsets, then code stack 
   uInt *xp;                       // pointer into x 
   int y;                          // number of dummy codes added 

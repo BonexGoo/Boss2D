@@ -145,7 +145,11 @@
         typedef int wchar_t;
     #endif
 #elif BOSS_ANDROID
-    typedef unsigned int boss_size_t;
+    #if BOSS_X64
+        typedef unsigned long boss_size_t;
+    #else
+        typedef unsigned int boss_size_t;
+    #endif
     typedef long int boss_ssize_t;
     #ifndef __cplusplus
         typedef unsigned int wchar_t;

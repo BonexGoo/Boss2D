@@ -1,6 +1,10 @@
 ﻿#include <boss.hpp>
 #include "boss_memory.hpp"
 
+#if BOSS_ANDROID
+    #include <stdlib.h>
+    #include <string.h>
+#else
 extern "C"
 {
     extern void* malloc(boss_size_t);
@@ -10,6 +14,7 @@ extern "C"
     extern void* memmove(void*, const void*, boss_size_t);
     extern sint32 memcmp(const void*, const void*, boss_size_t);
 }
+#endif
 
 #define CASE256(A) \
 	case 0x00: A case 0x01: A case 0x02: A case 0x03: A \
