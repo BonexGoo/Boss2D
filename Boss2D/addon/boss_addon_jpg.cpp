@@ -142,7 +142,7 @@ namespace BOSS
 
         // added by BOSS : 회전방향을 적용
         const int Orientation = Decoder.getOrientation();
-        if(1 < Orientation)
+        if(2 <= Orientation && Orientation <= 8)
         {
             const int Width2 = (Orientation < 5)? Width : Height;
             const int Height2 = (Orientation < 5)? Height : Width;
@@ -377,7 +377,7 @@ JPEGDecoder::JPEGDecoder()
     desiredHeight = 0;
     outputWidth = 0;
     outputHeight = 0;
-    orientationCode = 0;
+    orientationCode = 1;
     output = nullptr;
 }
 
@@ -411,9 +411,8 @@ bool JPEGDecoder::readHeader()
     imageWidth = dec.image_width;
     imageHeight = dec.image_height;
 
-    // added by BOSS : 회전방향을 알기 위한 코드추가
-    if(dec.marker_list && !boss_strcmp((chars) dec.marker_list->data, "Exif"))
-        orientationCode = ((bytes) dec.marker_list->data)[48];
+    // added by BOSS : EXIF IFD0의 Orientation 태그로 회전방향을 확인
+    findExif();
     return true;
 }
 
@@ -449,8 +448,6 @@ bool JPEGDecoder::startDecompress()
     jpeg_calc_output_dimensions(&dec);
     outputWidth = dec.output_width;
     outputHeight = dec.output_height;
-
-    findExif();
 
     if (!jpeg_start_decompress(&dec))
         return false; // I/O suspension.
@@ -524,8 +521,50 @@ bool JPEGDecoder::endDecompress()
 
 void JPEGDecoder::findExif()
 {
-    for (jpeg_saved_marker_ptr marker = dec.marker_list; marker; marker = marker->next) {
-        if (marker->marker == EXIF_MARKER && marker->data_length >= 14 && !Memory::Compare(marker->data, "Exif", 5)) {
+    orientationCode = 1;
+    for (jpeg_saved_marker_ptr marker = dec.marker_list; marker; marker = marker->next)
+    {
+        if(marker->marker != EXIF_MARKER || marker->data_length < 14 ||
+            Memory::Compare(marker->data, "Exif\0\0", 6))
+            continue;
+
+        const bytes Tiff = (bytes) marker->data + 6;
+        const uint32 TiffLength = marker->data_length - 6;
+        const bool LittleEndian = (Tiff[0] == 'I' && Tiff[1] == 'I');
+        if(!LittleEndian && !(Tiff[0] == 'M' && Tiff[1] == 'M'))
+            continue;
+        const auto Read16 = [Tiff, LittleEndian](uint32 offset)->uint32
+        {
+            return LittleEndian? uint32(Tiff[offset]) | (uint32(Tiff[offset + 1]) << 8) :
+                (uint32(Tiff[offset]) << 8) | uint32(Tiff[offset + 1]);
+        };
+        const auto Read32 = [Tiff, LittleEndian](uint32 offset)->uint32
+        {
+            return LittleEndian? uint32(Tiff[offset]) | (uint32(Tiff[offset + 1]) << 8) |
+                (uint32(Tiff[offset + 2]) << 16) | (uint32(Tiff[offset + 3]) << 24) :
+                (uint32(Tiff[offset]) << 24) | (uint32(Tiff[offset + 1]) << 16) |
+                (uint32(Tiff[offset + 2]) << 8) | uint32(Tiff[offset + 3]);
+        };
+        if(Read16(2) != 42)
+            continue;
+        const uint32 IfdOffset = Read32(4);
+        if(IfdOffset < 8 || IfdOffset > TiffLength - 2)
+            continue;
+        const uint32 EntryCount = Read16(IfdOffset);
+        const uint32 EntryOffset = IfdOffset + 2;
+        if(EntryCount > (TiffLength - EntryOffset) / 12)
+            continue;
+        for(uint32 i = 0; i < EntryCount; ++i)
+        {
+            const uint32 Entry = EntryOffset + i * 12;
+            if(Read16(Entry) != 0x0112 || Read16(Entry + 2) != 3 || Read32(Entry + 4) != 1)
+                continue;
+            const uint32 Orientation = Read16(Entry + 8);
+            if(1 <= Orientation && Orientation <= 8)
+            {
+                orientationCode = Orientation;
+                return;
+            }
         }
     }
 }
