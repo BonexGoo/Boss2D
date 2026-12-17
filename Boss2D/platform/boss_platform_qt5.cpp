@@ -3,6 +3,10 @@
 
 #ifdef BOSS_PLATFORM_QT5
 
+    #if !BOSS_WASM && QT_CONFIG(ssl)
+        #include <QSslError>
+    #endif
+
     #if !BOSS_WASM && !BOSS_WINDOWS
         #include <QDesktopServices>
     #endif
@@ -1521,7 +1525,7 @@
         }
 
         void Platform::Utility::SendRequest(chars url, RequestEventCB cb, payload data,
-            chars postdata, chars rawheader, sint32* httpstatus, sint32* responsesize)
+            chars postdata, chars rawheader, sint32* httpstatus, sint32* responsesize, bool ignoreSslErrors)
         {
             if(httpstatus) *httpstatus = 0;
             if(responsesize) *responsesize = 0;
@@ -1538,6 +1542,21 @@
             #endif
             static QNetworkAccessManager Manager;
             QNetworkRequest NewRequest(QUrl(QString::fromUtf8(url)));
+            // bx261209: Request-scoped TLS exception; default requests remain strictly verified.
+            if(ignoreSslErrors)
+            {
+                #if !BOSS_WASM && QT_CONFIG(ssl)
+                    if(NewRequest.url().scheme() != QStringLiteral("https"))
+                    {
+                        if(cb) cb(data, nullptr);
+                        return;
+                    }
+                #else
+                    BOSS_TRACE("[HTTP] TLS exception unsupported on this platform");
+                    if(cb) cb(data, nullptr);
+                    return;
+                #endif
+            }
             if(postdata)
             {
                 NewRequest.setRawHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
@@ -1579,10 +1598,35 @@
                 }
             }
             const bool IsPost = (postdata != nullptr);
+            QNetworkAccessManager* RequestManager = &Manager;
+            #if !BOSS_WASM && QT_CONFIG(ssl)
+                if(ignoreSslErrors)
+                {
+                    // Use a separate manager per opt-in request: never reuse an
+                    // unverified TLS connection for a normal verified request.
+                    RequestManager = new QNetworkAccessManager(&Manager);
+                    #if QT_VERSION >= QT_VERSION_CHECK(5, 9, 0)
+                        NewRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+                    #elif QT_VERSION >= QT_VERSION_CHECK(5, 6, 0)
+                        NewRequest.setAttribute(QNetworkRequest::FollowRedirectsAttribute, false);
+                    #endif
+                    NewRequest.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+                    NewRequest.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+                    QObject::connect(RequestManager, &QNetworkAccessManager::sslErrors, RequestManager,
+                        [](QNetworkReply* Reply, const QList<QSslError>& Errors)->void
+                        {
+                            if(!Errors.isEmpty())
+                            {
+                                BOSS_TRACE("[HTTP] TLS certificate errors explicitly ignored (test request)");
+                                Reply->ignoreSslErrors(Errors);
+                            }
+                        });
+                }
+            #endif
             if(IsPost) BOSS_TRACE("[HTTP.POST] dispatching POST");
-            QNetworkReply* Reply = IsPost? Manager.post(NewRequest, QByteArray(postdata)) : Manager.get(NewRequest);
+            QNetworkReply* Reply = IsPost? RequestManager->post(NewRequest, QByteArray(postdata)) : RequestManager->get(NewRequest);
             if(IsPost) BOSS_TRACE("[HTTP.POST] POST dispatched");
-            if(IsPost || responsesize)
+            if(IsPost || responsesize || ignoreSslErrors)
                 QTimer::singleShot(IsPost? 10000 : 30000, Reply, [Reply, IsPost]()->void
                 {
                     if(!Reply->isFinished())
@@ -1593,7 +1637,7 @@
                     }
                 });
             QObject::connect(Reply, &QNetworkReply::finished,
-                [Reply, cb, data, IsPost, httpstatus, responsesize]()->void
+                [Reply, cb, data, IsPost, httpstatus, responsesize, RequestManager, ignoreSslErrors]()->void
                 {
                     const sint32 HttpStatus = Reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
                     if(httpstatus) *httpstatus = HttpStatus;
@@ -1607,6 +1651,7 @@
                     if(responsesize) *responsesize = Success? (sint32) NewBytes.size() : 0;
                     if(cb) cb(data, Success? NewBytes.constData() : nullptr);
                     Reply->deleteLater();
+                    if(ignoreSslErrors) RequestManager->deleteLater();
                 });
         }
 
@@ -4449,8 +4494,9 @@
             return Result;
         }
 
-        id_socket Platform::Socket::OpenForWS(bool use_wss)
+        id_socket Platform::Socket::OpenForWS(bool use_wss, bool message_mode)
         {
+            if(message_mode) return nullptr;
             id_socket Result = nullptr;
             SocketBox::Create(Result, (use_wss)? "WSS" : "WS");
             return Result;
@@ -4706,8 +4752,9 @@
             return -1;
         }
 
-        sint32 Platform::Socket::Recv(id_socket socket, uint08* data, sint32 size, sint32 timeout, ip4address* ip_udp, uint16* port_udp)
+        sint32 Platform::Socket::Recv(id_socket socket, uint08* data, sint32 size, sint32 timeout, ip4address* ip_udp, uint16* port_udp, bool* utf8)
         {
+            if(utf8) *utf8 = false;
             SocketBox* CurSocketBox = SocketBox::Access(socket);
             if(!CurSocketBox || !CurSocketBox->CheckState("Recv"))
                 return -1;
@@ -5451,7 +5498,10 @@
 
         bool Platform::Serial::WriteData(id_serial serial, bytes data, const sint32 size)
         {
-            BOSS_ASSERT("Further development is needed.", false);
+            #if defined(QT_HAVE_SERIALPORT) && !BOSS_WASM
+                if(serial)
+                    return ((SerialClass*) serial)->WriteRaw(data, size);
+            #endif
             return false;
         }
 

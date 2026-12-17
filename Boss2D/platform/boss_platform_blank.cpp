@@ -827,12 +827,12 @@
         }
 
         void Platform::Utility::SendRequest(chars url, RequestEventCB cb, payload data,
-            chars postdata, chars rawheader, sint32* httpstatus, sint32* responsesize)
+            chars postdata, chars rawheader, sint32* httpstatus, sint32* responsesize, bool ignoreSslErrors)
         {
             // POST/extended requests must still release their callback payload.
             if(httpstatus) *httpstatus = 0;
             if(responsesize) *responsesize = 0;
-            if(postdata || rawheader || httpstatus || responsesize)
+            if(postdata || rawheader || httpstatus || responsesize || ignoreSslErrors)
             {
                 if(cb) cb(data, nullptr);
                 return;
@@ -2212,8 +2212,9 @@
             return nullptr;
         }
 
-        id_socket Platform::Socket::OpenForWS(bool use_wss)
+        id_socket Platform::Socket::OpenForWS(bool use_wss, bool message_mode)
         {
+            if(message_mode) return nullptr;
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
             return nullptr;
         }
@@ -2259,8 +2260,9 @@
             return -1;
         }
 
-        sint32 Platform::Socket::Recv(id_socket socket, uint08* data, sint32 size, sint32 timeout, ip4address* ip_udp, uint16* port_udp)
+        sint32 Platform::Socket::Recv(id_socket socket, uint08* data, sint32 size, sint32 timeout, ip4address* ip_udp, uint16* port_udp, bool* utf8)
         {
+            if(utf8) *utf8 = false;
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
             return -1;
         }

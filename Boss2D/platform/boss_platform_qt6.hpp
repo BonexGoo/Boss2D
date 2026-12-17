@@ -92,6 +92,7 @@
     #include <QTcpSocket>
     #include <QUdpSocket>
     #include <QWebSocket>
+    #include <deque>
     #include <QNetworkInterface>
     #include <QSslCertificate>
     #include <QSslKey>
@@ -4354,7 +4355,7 @@
                 else
                 {
                     const String PathUTF8 = PlatformImpl::Core::NormalPath(path);
-                    const QUrl FilePath = QUrl(QString::fromUtf8((chars) PathUTF8));
+                    const QUrl FilePath = QUrl::fromLocalFile(QString::fromUtf8((chars) PathUTF8));
                     m_player->setSource(FilePath);
                 }
                 m_player->setLoops((loop)? QMediaPlayer::Infinite : 1);
@@ -5663,20 +5664,43 @@
         }
         void OnWebConnected()
         {
-            Platform::BroadcastNotify("connected", nullptr, NT_SocketReceive);
+            if(!m_wmessage_mode)
+                Platform::BroadcastNotify("connected", nullptr, NT_SocketReceive);
         }
         void OnWebDisconnected()
         {
-            Platform::BroadcastNotify("disconnected", nullptr, NT_SocketReceive);
+            if(!m_wmessage_mode)
+                Platform::BroadcastNotify("disconnected", nullptr, NT_SocketReceive);
         }
         void OnWebTextMessageReceived(const QString& message)
         {
-            OnWebBinaryMessageReceived(message.toUtf8());
+            if(m_wmessage_mode) PushWebMessage(message.toUtf8(), true);
+            else OnWebBinaryMessageReceived(message.toUtf8());
         }
         void OnWebBinaryMessageReceived(const QByteArray& message)
         {
-            m_wbytes += message;
-            Platform::BroadcastNotify("message", nullptr, NT_SocketReceive);
+            if(m_wmessage_mode) PushWebMessage(message, false);
+            else
+            {
+                m_wbytes += message;
+                Platform::BroadcastNotify("message", nullptr, NT_SocketReceive);
+            }
+        }
+
+    private:
+        void PushWebMessage(const QByteArray& message, bool utf8)
+        {
+            if(m_wmessage_error || message.isEmpty()) return;
+            if(256 <= m_wmessages.size() || 4 * 1024 * 1024 < m_wmessage_bytes + message.size())
+            {
+                m_wmessage_error = true;
+                m_wmessages.clear();
+                m_wmessage_bytes = 0;
+                m_wsocket->abort();
+                return;
+            }
+            m_wmessages.emplace_back(WebMessage{message, utf8});
+            m_wmessage_bytes += message.size();
         }
 
     public:
@@ -5684,6 +5708,11 @@
         QAbstractSocket* m_socket;
         QWebSocket* m_wsocket;
         QByteArray m_wbytes;
+        struct WebMessage { QByteArray data; bool utf8; };
+        bool m_wmessage_mode {false};
+        bool m_wmessage_error {false};
+        qint64 m_wmessage_bytes {0};
+        std::deque<WebMessage> m_wmessages;
         QHostAddress m_udpip;
         quint16 m_udpport;
 

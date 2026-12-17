@@ -637,11 +637,13 @@ public:
         /// @param rawheader : 추가 헤더정보("name:value", 여러 개는 줄바꿈으로 구분)
         /// @param httpstatus : 응답 HTTP 상태코드(없으면 0), 콜백 완료까지 유효한 주소
         /// @param responsesize : 응답의 실제 바이트 수(종료문자 제외, 실패 시 0), 콜백 완료까지 유효한 주소
+        /// @param ignoreSslErrors : true면 이 HTTPS 요청에 한해 인증서 검증 오류를 무시한다(기본 false, 시험용).
         /// @note responsesize를 지정하면 바이너리 응답도 받을 수 있다. 기존 GET 호출은 유지한다.
         /// @note POST 또는 바이너리 요청 실패 시 text는 nullptr이다. 콜백 내에서만 응답 주소가 유효하다.
         /// @note POST는 10초 제한, 리디렉션 및 자동 쿠키 전송/저장 없음
         static void SendRequest(chars url, RequestEventCB cb, payload data = nullptr,
-            chars postdata = nullptr, chars rawheader = nullptr, sint32* httpstatus = nullptr, sint32* responsesize = nullptr);
+            chars postdata = nullptr, chars rawheader = nullptr, sint32* httpstatus = nullptr, sint32* responsesize = nullptr,
+            bool ignoreSslErrors = false);
 
         /// @brief URL로 인증식 네트워크요청 보내기
         /// @param url : REST-API식 url요청("https://a.b.com/ask?aa=0&bb=1")
@@ -1879,9 +1881,11 @@ public:
 
         /// @brief 소켓열기(WS)
         /// @param use_wss : WSS여부
-        /// @return 소켓ID
+        /// @param message_mode : 메시지 단위 수신여부(false는 기존 바이트스트림 방식)
+        /// @note 메시지 모드는 현재 Qt6에서 지원하며 RecvAvailable로 폴링(공용 수신 Notify 미발생)
+        /// @return 소켓ID(미지원시 nullptr)
         /// @see Close
-        static id_socket OpenForWS(bool use_wss);
+        static id_socket OpenForWS(bool use_wss, bool message_mode = false);
 
         /// @brief 소켓닫기
         /// @param socket : 소켓ID
@@ -1893,7 +1897,7 @@ public:
         /// @brief 서버와 연결
         /// @param socket : 소켓ID
         /// @param domain : 도메인명(IP가능)
-        /// @param port : 포트번호
+        /// @param port : 포트번호(WS/WSS의 경우 0과 전체 URL을 domain에 지정 가능)
         /// @param timeout : 타임아웃
         /// @return 성공여부
         /// @see Disconnect
@@ -1902,7 +1906,7 @@ public:
         /// @brief 서버와 연결(비동기식)
         /// @param socket : 소켓ID
         /// @param domain : 도메인명(IP가능)
-        /// @param port : 포트번호
+        /// @param port : 포트번호(WS/WSS의 경우 0과 전체 URL을 domain에 지정 가능)
         /// @see IsConnected, Disconnect
         static void ConnectAsync(id_socket socket, chars domain, uint16 port);
 
@@ -1930,6 +1934,8 @@ public:
         /// @brief 대기중인 읽기용 버퍼조사
         /// @param socket : 소켓ID
         /// @return 읽을 수 있는 길이(연결실패시 -1)
+        /// @note WS 메시지 모드: 첫 메시지의 남은 길이, 0은 대기, -2는 수신큐 초과
+        ///       빈 메시지는 바이트 데이터가 없으므로 수신버퍼에 넣지 않음
         /// @see Recv
         static sint32 RecvAvailable(id_socket socket);
 
@@ -1940,9 +1946,11 @@ public:
         /// @param timeout : 타임아웃
         /// @param ip_udp : UDP소켓일 경우, 접속자의 IP
         /// @param ip_port : UDP소켓일 경우, 접속자의 포트번호
+        /// @param utf8 : WS 메시지 모드일 경우 텍스트 메시지인지의 여부(그 외 false)
         /// @return 실제로 읽어온 길이(연결실패시 -1)
+        /// @note WS 메시지 모드는 논블로킹이며 한 메시지의 경계를 넘지 않음(큐 초과시 -2)
         /// @see RecvAvailable
-        static sint32 Recv(id_socket socket, uint08* data, sint32 size, sint32 timeout = 3000, ip4address* ip_udp = nullptr, uint16* port_udp = nullptr);
+        static sint32 Recv(id_socket socket, uint08* data, sint32 size, sint32 timeout = 3000, ip4address* ip_udp = nullptr, uint16* port_udp = nullptr, bool* utf8 = nullptr);
 
         /// @brief 소켓쓰기
         /// @param socket : 소켓ID
