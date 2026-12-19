@@ -2,7 +2,6 @@
 #include "boss_boxr.hpp"
 
 #include <format/boss_bmp.hpp>
-#include <format/boss_png.hpp>
 
 namespace BOSS
 {
@@ -197,17 +196,22 @@ namespace BOSS
 
     id_bitmap BoxrBuilder::MakeBitmap(chars png_filename, id_assetpath_read assetpath)
     {
-        id_bitmap Result = nullptr;
         if(id_asset_read PngAsset = Asset::OpenForRead(png_filename, assetpath))
         {
-            const sint32 PngBufferSize = Asset::Size(PngAsset);
-            uint08* PngBuffer = (uint08*) Memory::Alloc(PngBufferSize);
-            Asset::Read(PngAsset, PngBuffer, PngBufferSize);
+            const sint32 Size = Asset::Size(PngAsset);
+            if(Size <= 0)
+            {
+                Asset::Close(PngAsset);
+                return nullptr;
+            }
+            uint08* Data = (uint08*) Memory::Alloc(Size);
+            const sint32 ReadSize = Asset::Read(PngAsset, Data, Size);
             Asset::Close(PngAsset);
-            Result = Png().ToBmp(PngBuffer, true);
-            Memory::Free(PngBuffer);
+            id_bitmap Result = (ReadSize == Size)? AddOn::Png::ToBmp(Data, ReadSize, true, true) : nullptr;
+            Memory::Free(Data);
+            return Result;
         }
-        return Result;
+        return nullptr;
     }
 
     id_bitmap BoxrBuilder::MakeTagBitmap(chars key_filename, chars tagname, sint32 vercode)

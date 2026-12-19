@@ -200,7 +200,6 @@ HZIP OpenZip(void* z, long long len, const char* password);
 // but for real windows, the zip makes its own copy of your handle, so you
 // can close yours anytime.
 
-//bx20210730
 HZIP OpenZipByFD(sint32 fd, const char* password);
 
 ZRESULT GetZipItem(HZIP hz, int index, ZIPENTRY *ze);
@@ -2697,7 +2696,7 @@ typedef struct
 {
   bool canseek;
   // for fd:
-  sint32 fd; long long initial_offset; bool mustclosefd; //bx20210730
+  sint32 fd; long long initial_offset; bool mustclosefd;
   // for memory:
   void* buf; long long len; long long pos; // if it's a memory block
 } LUFILE;
@@ -2717,7 +2716,6 @@ LUFILE *lufopen(void *z, long long len, ZRESULT *err)
     return lf;
 }
 
-//bx20210730
 LUFILE* lufopen_fd(sint32 fd, ZRESULT *err)
 {
     uint64 FileSize = 0;
@@ -3802,7 +3800,7 @@ public:
     char *password;
 
     ZRESULT Open(void* z, long long len);
-    ZRESULT OpenByFD(sint32 fd); //bx20210730
+    ZRESULT OpenByFD(sint32 fd);
     ZRESULT Get(int index,ZIPENTRY *ze);
     ZRESULT Find(const TCHAR *name,bool ic,int *index,ZIPENTRY *ze);
     ZRESULT Unzip(int index,void *dst,unsigned int len);
@@ -3821,7 +3819,6 @@ ZRESULT TUnzip::Open(void* z, long long len)
     return ZR_OK;
 }
 
-//bx20210730
 ZRESULT TUnzip::OpenByFD(sint32 fd)
 {
     if (uf!=0 || currentfile!=-1)

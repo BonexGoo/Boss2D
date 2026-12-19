@@ -67,8 +67,11 @@
     <Filter Include="Boss2D\thirdparty\rlottie-0.2\src\vector\stb">
       <UniqueIdentifier>{fea73755-ea92-418c-b3e2-809be021573e}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Boss2D\thirdparty\rlottie-0.2\src\binding">
+      <UniqueIdentifier>{ab583a53-adcf-43f9-9530-f3163c73f391}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Boss2D\thirdparty\rlottie-0.2\src\binding\c">
-      <UniqueIdentifier>{4e59b9cb-53f4-4494-9a58-e9b8407ed8cb}</UniqueIdentifier>
+      <UniqueIdentifier>{cb49236a-38a2-404d-93f3-85b6d1fc45c9}</UniqueIdentifier>
     </Filter>
   </ItemGroup>
   <ItemGroup>
@@ -123,9 +126,6 @@
     <ClCompile Include="..\format\boss_flv.cpp">
       <Filter>Boss2D\format</Filter>
     </ClCompile>
-    <ClCompile Include="..\format\boss_png.cpp">
-      <Filter>Boss2D\format</Filter>
-    </ClCompile>
     <ClCompile Include="..\format\boss_zen.cpp">
       <Filter>Boss2D\format</Filter>
     </ClCompile>
@@ -172,6 +172,9 @@
       <Filter>Boss2D\addon</Filter>
     </ClCompile>
     <ClCompile Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_libjpeg.c">
+      <Filter>Boss2D\addon</Filter>
+    </ClCompile>
+    <ClCompile Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_libpng.c">
       <Filter>Boss2D\addon</Filter>
     </ClCompile>
     <ClCompile Include="..\addon\boss_integration_rtmpdump-2.4.c">
@@ -244,6 +247,9 @@
       <Filter>Boss2D\core</Filter>
     </ClCompile>
     <ClCompile Include="..\addon\boss_addon_opencv.cpp">
+      <Filter>Boss2D\addon</Filter>
+    </ClCompile>
+    <ClCompile Include="..\addon\boss_addon_png.cpp">
       <Filter>Boss2D\addon</Filter>
     </ClCompile>
     <ClCompile Include="..\addon\boss_addon_ogg.cpp">
@@ -423,9 +429,6 @@
     <ClCompile Include="..\platform\boss_platform_qt6.cpp">
       <Filter>Boss2D\platform</Filter>
     </ClCompile>
-    <ClCompile Include="..\thirdparty\rlottie-0.2\src\binding\c\lottieanimation_capi.cpp">
-      <Filter>Boss2D\thirdparty\rlottie-0.2\src\binding\c</Filter>
-    </ClCompile>
     <ClCompile Include="..\thirdparty\rlottie-0.2\src\lottie\lottieanimation.cpp">
       <Filter>Boss2D\thirdparty\rlottie-0.2\src\lottie</Filter>
     </ClCompile>
@@ -525,6 +528,9 @@
     <ClCompile Include="..\thirdparty\rlottie-0.2\src\vector\stb\stb_image.cpp">
       <Filter>Boss2D\thirdparty\rlottie-0.2\src\vector\stb</Filter>
     </ClCompile>
+    <ClCompile Include="..\thirdparty\rlottie-0.2\src\binding\c\lottieanimation_capi.cpp">
+      <Filter>Boss2D\thirdparty\rlottie-0.2\src\binding\c</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\element\boss_clip.hpp">
@@ -584,9 +590,6 @@
     <ClInclude Include="..\format\boss_flv.hpp">
       <Filter>Boss2D\format</Filter>
     </ClInclude>
-    <ClInclude Include="..\format\boss_png.hpp">
-      <Filter>Boss2D\format</Filter>
-    </ClInclude>
     <ClInclude Include="..\format\boss_zen.hpp">
       <Filter>Boss2D\format</Filter>
     </ClInclude>
@@ -633,6 +636,12 @@
       <Filter>Boss2D\addon</Filter>
     </ClInclude>
     <ClInclude Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_libjpeg.h">
+      <Filter>Boss2D\addon</Filter>
+    </ClInclude>
+    <ClInclude Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_libpng.h">
+      <Filter>Boss2D\addon</Filter>
+    </ClInclude>
+    <ClInclude Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_libpng_prefix.h">
       <Filter>Boss2D\addon</Filter>
     </ClInclude>
     <ClInclude Include="..\addon\boss_integration_rtmpdump-2.4.h">
@@ -726,6 +735,9 @@
       <Filter>Boss2D\core</Filter>
     </ClInclude>
     <ClInclude Include="..\addon\boss_addon_opencv.hpp">
+      <Filter>Boss2D\addon</Filter>
+    </ClInclude>
+    <ClInclude Include="..\addon\boss_addon_png.hpp">
       <Filter>Boss2D\addon</Filter>
     </ClInclude>
     <ClInclude Include="..\addon\boss_addon_ogg.hpp">

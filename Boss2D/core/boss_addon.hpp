@@ -14,6 +14,7 @@ namespace BOSS
     BOSS_DECLARE_ID(id_jpg);
     BOSS_DECLARE_ID(id_md5);
     BOSS_DECLARE_ID(id_opencv);
+    BOSS_DECLARE_ID(id_png);
     BOSS_DECLARE_ID(id_psd);
     BOSS_DECLARE_ID(id_tesseract);
     BOSS_DECLARE_ID(id_tif);
@@ -189,6 +190,20 @@ namespace BOSS
             static void GetHoughCircles(id_opencv opencv, HoughCirclesCB cb, payload data = nullptr);
         };
 
+        /// @brief PNG연동
+        class Png
+        {
+        public:
+            // 압축 단계 0~9. GetBits의 반환값은 Release 전까지 유효
+            static id_png Create(id_bitmap_read bmp, sint32 compression = 6);
+            static void Release(id_png png);
+            static sint32 GetLength(id_png png);
+            static bytes GetBits(id_png png);
+            // 입력은 파일 전체와 바이트 수. 성공 시 Bmp::Remove로 해제, 실패 시 nullptr
+            // allowmissingend는 정상 픽셀과 IDAT CRC 뒤에 IEND만 잘린 파일을 허용
+            static id_bitmap ToBmp(bytes png, sint32 length, bool mustbetruecolor = true, bool allowmissingend = false);
+        };
+
         /// @brief Psd연동
         class Psd
         {
@@ -210,7 +225,25 @@ namespace BOSS
             static chars ToSHA256(bytes binary, sint32 length, bool base64);
             static chars ToBASE64(bytes binary, sint32 length);
             static buffer FromBASE64(chars base64);
+            // buffer 결과는 실패 시 nullptr. 크기는 Buffer::CountOf, 해제는 SecureFree 사용
+            // AES-128-CBC 호환용. key와 iv는 각각 16바이트, base64가 false이면 16진수
             static chars ToAES128(bytes binary, sint32 length, bool base64, chars key, chars iv);
+            static buffer FromAES128(chars cipher, bool base64, chars key, chars iv);
+            // AES-256-GCM. 32바이트 키, 결과는 nonce(12) + 암호문 + tag(16). nonce는 자동 생성
+            static buffer ToAES256GCM(bytes binary, sint32 length, bytes key, sint32 keylength,
+                bytes aad = nullptr, sint32 aadlength = 0);
+            // 동일한 키와 추가 인증 데이터(AAD) 사용. 인증 실패 시 nullptr
+            static buffer FromAES256GCM(bytes packet, sint32 length, bytes key, sint32 keylength,
+                bytes aad = nullptr, sint32 aadlength = 0);
+            // 암호용 난수. length는 1 이상
+            static buffer GenRandom(sint32 length);
+            // HMAC-SHA256 원시 바이트 32개
+            static buffer ToHMACSHA256(bytes binary, sint32 length, bytes key, sint32 keylength);
+            // PBKDF2-HMAC-SHA256. 반복 횟수와 파생 키의 바이트 수는 1 이상
+            static buffer PBKDF2SHA256(bytes password, sint32 passlength, bytes salt, sint32 saltlength,
+                sint32 iterations, sint32 length = 32);
+            // SSL에서 받은 바이트 버퍼를 지우고 해제. nullptr 허용
+            static void SecureFree(buffer data);
             static chars GenUUID();
         };
 

@@ -1542,7 +1542,7 @@
             #endif
             static QNetworkAccessManager Manager;
             QNetworkRequest NewRequest(QUrl(QString::fromUtf8(url)));
-            // bx261209: Request-scoped TLS exception; default requests remain strictly verified.
+            // Request-scoped TLS exception; default requests remain strictly verified.
             if(ignoreSslErrors)
             {
                 #if !BOSS_WASM && QT_CONFIG(ssl)

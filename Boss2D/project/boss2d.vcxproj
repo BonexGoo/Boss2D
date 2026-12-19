@@ -29,6 +29,7 @@
     <ClCompile Include="..\addon\boss_addon_jpg.cpp" />
     <ClCompile Include="..\addon\boss_addon_ogg.cpp" />
     <ClCompile Include="..\addon\boss_addon_opencv.cpp" />
+    <ClCompile Include="..\addon\boss_addon_png.cpp" />
     <ClCompile Include="..\addon\boss_addon_psd.cpp" />
     <ClCompile Include="..\addon\boss_addon_ssl.cpp" />
     <ClCompile Include="..\addon\boss_addon_tesseract.cpp" />
@@ -59,6 +60,7 @@
     <ClCompile Include="..\addon\boss_integration_openalpr-2.3.0_3rdparty_libtiff.c" />
     <ClCompile Include="..\addon\boss_integration_opencv-3.1.0.cpp" />
     <ClCompile Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_libjpeg.c" />
+    <ClCompile Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_libpng.c" />
     <ClCompile Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_openexr.cpp" />
     <ClCompile Include="..\addon\boss_integration_openh264-1.6.0.cpp" />
     <ClCompile Include="..\addon\boss_integration_openh264-1.6.0_for_decoder.cpp" />
@@ -108,7 +110,6 @@
     <ClCompile Include="..\element\boss_vector.cpp" />
     <ClCompile Include="..\format\boss_bmp.cpp" />
     <ClCompile Include="..\format\boss_flv.cpp" />
-    <ClCompile Include="..\format\boss_png.cpp" />
     <ClCompile Include="..\format\boss_zen.cpp" />
     <ClCompile Include="..\platform\android\OpenGLES_Functions.cpp" />
     <ClCompile Include="..\platform\boss_platform_blank.cpp" />
@@ -182,6 +183,7 @@
     <ClInclude Include="..\addon\boss_addon_jpg.hpp" />
     <ClInclude Include="..\addon\boss_addon_ogg.hpp" />
     <ClInclude Include="..\addon\boss_addon_opencv.hpp" />
+    <ClInclude Include="..\addon\boss_addon_png.hpp" />
     <ClInclude Include="..\addon\boss_addon_psd.hpp" />
     <ClInclude Include="..\addon\boss_addon_ssl.hpp" />
     <ClInclude Include="..\addon\boss_addon_tesseract.hpp" />
@@ -212,6 +214,8 @@
     <ClInclude Include="..\addon\boss_integration_openalpr-2.3.0_3rdparty_libtiff.h" />
     <ClInclude Include="..\addon\boss_integration_opencv-3.1.0.h" />
     <ClInclude Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_libjpeg.h" />
+    <ClInclude Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_libpng.h" />
+    <ClInclude Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_libpng_prefix.h" />
     <ClInclude Include="..\addon\boss_integration_opencv-3.1.0_3rdparty_openexr.h" />
     <ClInclude Include="..\addon\boss_integration_openh264-1.6.0.h" />
     <ClInclude Include="..\addon\boss_integration_openssl-1.1.1a.h" />
@@ -266,7 +270,6 @@
     <ClInclude Include="..\element\boss_vector.hpp" />
     <ClInclude Include="..\format\boss_bmp.hpp" />
     <ClInclude Include="..\format\boss_flv.hpp" />
-    <ClInclude Include="..\format\boss_png.hpp" />
     <ClInclude Include="..\format\boss_zen.hpp" />
     <ClInclude Include="..\platform\android\OpenGLES_Functions.h" />
     <ClInclude Include="..\platform\boss_platform.hpp" />

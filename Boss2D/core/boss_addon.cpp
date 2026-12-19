@@ -16,6 +16,7 @@ bool __LINK_ADDON_H264__();
 bool __LINK_ADDON_JPG__();
 bool __LINK_ADDON_OGG__();
 bool __LINK_ADDON_OPENCV__();
+bool __LINK_ADDON_PNG__();
 bool __LINK_ADDON_PSD__();
 bool __LINK_ADDON_SSL__();
 bool __LINK_ADDON_TESSERACT__();
@@ -36,6 +37,7 @@ static bool _ =
     __LINK_ADDON_JPG__() |
     __LINK_ADDON_OGG__() |
     __LINK_ADDON_OPENCV__() |
+    __LINK_ADDON_PNG__() |
     __LINK_ADDON_PSD__() |
     __LINK_ADDON_SSL__() |
     __LINK_ADDON_TESSERACT__() |
@@ -334,6 +336,30 @@ namespace BOSS
     {Core_AddOn_OpenCV_GetHoughCircles()(opencv, cb, data);}
 
     ////////////////////////////////////////////////////////////////////////////////
+    // PNG 기능이 등록되지 않으면 경고 없이 기본 반환값으로 실패를 알립니다.
+    static void Png_Error() {}
+    BOSS_DEFINE_ADDON_FUNCTION(Png, Create, id_png, return nullptr, id_bitmap_read, sint32)
+    BOSS_DEFINE_ADDON_FUNCTION(Png, Release, void, return, id_png)
+    BOSS_DEFINE_ADDON_FUNCTION(Png, GetLength, sint32, return 0, id_png)
+    BOSS_DEFINE_ADDON_FUNCTION(Png, GetBits, bytes, return nullptr, id_png)
+    BOSS_DEFINE_ADDON_FUNCTION(Png, ToBmp, id_bitmap, return nullptr, bytes, sint32, bool, bool)
+
+    id_png AddOn::Png::Create(id_bitmap_read bmp, sint32 compression)
+    {return Core_AddOn_Png_Create()(bmp, compression);}
+
+    void AddOn::Png::Release(id_png png)
+    {Core_AddOn_Png_Release()(png);}
+
+    sint32 AddOn::Png::GetLength(id_png png)
+    {return Core_AddOn_Png_GetLength()(png);}
+
+    bytes AddOn::Png::GetBits(id_png png)
+    {return Core_AddOn_Png_GetBits()(png);}
+
+    id_bitmap AddOn::Png::ToBmp(bytes png, sint32 length, bool mustbetruecolor, bool allowmissingend)
+    {return Core_AddOn_Png_ToBmp()(png, length, mustbetruecolor, allowmissingend);}
+
+    ////////////////////////////////////////////////////////////////////////////////
     static void Psd_Error() {BOSS_ASSERT("Psd애드온이 준비되지 않았습니다", false);}
     BOSS_DEFINE_ADDON_FUNCTION(Psd, Create, id_psd, return nullptr, uint32, uint32)
     BOSS_DEFINE_ADDON_FUNCTION(Psd, Release, void, return, id_psd)
@@ -362,6 +388,13 @@ namespace BOSS
     BOSS_DEFINE_ADDON_FUNCTION(Ssl, ToBASE64, chars, return "", bytes, sint32)
     BOSS_DEFINE_ADDON_FUNCTION(Ssl, FromBASE64, buffer, return nullptr, chars)
     BOSS_DEFINE_ADDON_FUNCTION(Ssl, ToAES128, chars, return "", bytes, sint32, bool, chars, chars)
+    BOSS_DEFINE_ADDON_FUNCTION(Ssl, FromAES128, buffer, return nullptr, chars, bool, chars, chars)
+    BOSS_DEFINE_ADDON_FUNCTION(Ssl, ToAES256GCM, buffer, return nullptr, bytes, sint32, bytes, sint32, bytes, sint32)
+    BOSS_DEFINE_ADDON_FUNCTION(Ssl, FromAES256GCM, buffer, return nullptr, bytes, sint32, bytes, sint32, bytes, sint32)
+    BOSS_DEFINE_ADDON_FUNCTION(Ssl, GenRandom, buffer, return nullptr, sint32)
+    BOSS_DEFINE_ADDON_FUNCTION(Ssl, ToHMACSHA256, buffer, return nullptr, bytes, sint32, bytes, sint32)
+    BOSS_DEFINE_ADDON_FUNCTION(Ssl, PBKDF2SHA256, buffer, return nullptr, bytes, sint32, bytes, sint32, sint32, sint32)
+    BOSS_DEFINE_ADDON_FUNCTION(Ssl, SecureFree, void, return, buffer)
     BOSS_DEFINE_ADDON_FUNCTION(Ssl, GenUUID, chars, return "", void)
 
     id_md5 AddOn::Ssl::CreateMD5(void)
@@ -387,6 +420,30 @@ namespace BOSS
 
     chars AddOn::Ssl::ToAES128(bytes binary, sint32 length, bool base64, chars key, chars iv)
     {return Core_AddOn_Ssl_ToAES128()(binary, length, base64, key, iv);}
+
+    buffer AddOn::Ssl::FromAES128(chars cipher, bool base64, chars key, chars iv)
+    {return Core_AddOn_Ssl_FromAES128()(cipher, base64, key, iv);}
+
+    buffer AddOn::Ssl::ToAES256GCM(bytes binary, sint32 length, bytes key, sint32 keylength,
+        bytes aad, sint32 aadlength)
+    {return Core_AddOn_Ssl_ToAES256GCM()(binary, length, key, keylength, aad, aadlength);}
+
+    buffer AddOn::Ssl::FromAES256GCM(bytes packet, sint32 length, bytes key, sint32 keylength,
+        bytes aad, sint32 aadlength)
+    {return Core_AddOn_Ssl_FromAES256GCM()(packet, length, key, keylength, aad, aadlength);}
+
+    buffer AddOn::Ssl::GenRandom(sint32 length)
+    {return Core_AddOn_Ssl_GenRandom()(length);}
+
+    buffer AddOn::Ssl::ToHMACSHA256(bytes binary, sint32 length, bytes key, sint32 keylength)
+    {return Core_AddOn_Ssl_ToHMACSHA256()(binary, length, key, keylength);}
+
+    buffer AddOn::Ssl::PBKDF2SHA256(bytes password, sint32 passlength, bytes salt, sint32 saltlength,
+        sint32 iterations, sint32 length)
+    {return Core_AddOn_Ssl_PBKDF2SHA256()(password, passlength, salt, saltlength, iterations, length);}
+
+    void AddOn::Ssl::SecureFree(buffer data)
+    {Core_AddOn_Ssl_SecureFree()(data);}
 
     chars AddOn::Ssl::GenUUID()
     {return Core_AddOn_Ssl_GenUUID()();}

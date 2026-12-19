@@ -2,7 +2,6 @@
 #include "boss_image.hpp"
 
 #include <format/boss_bmp.hpp>
-#include <format/boss_png.hpp>
 #include <platform/boss_platform.hpp>
 
 namespace BOSS
@@ -183,14 +182,11 @@ namespace BOSS
         id_asset_read ImageAsset = Asset::OpenForRead(String::Format("%s", (chars) FilePath), assetpath);
         if(!ImageAsset) return false;
         const sint32 ImageAssetFilesize = Asset::Size(ImageAsset);
-        if(ImageAssetFilesize == 0)
+        if(ImageAssetFilesize <= 0)
         {
             Asset::Close(ImageAsset);
             return false;
         }
-        const String JsonFilename = FilePath.Left(FilePath.Length() - 4);
-        id_asset_read JsonAsset = Asset::OpenForRead(String::Format("%s.json", (chars) JsonFilename), assetpath);
-
         // 디코딩
         if(FileFormat == Format::Bmp)
         {
@@ -206,9 +202,10 @@ namespace BOSS
         else if(FileFormat == Format::Png)
         {
             buffer PngBuffer = Buffer::Alloc(BOSS_DBG ImageAssetFilesize);
-            Asset::Read(ImageAsset, (uint08*) PngBuffer, ImageAssetFilesize);
+            const sint32 ReadSize = Asset::Read(ImageAsset, (uint08*) PngBuffer, ImageAssetFilesize);
             Asset::Close(ImageAsset);
-            m_bitmap = Png().ToBmp((bytes) PngBuffer, true);
+            if(ReadSize == ImageAssetFilesize)
+                m_bitmap = AddOn::Png::ToBmp((bytes) PngBuffer, ReadSize, true, true);
             Buffer::Free(PngBuffer);
             if(!m_bitmap) return false;
         }
@@ -223,6 +220,8 @@ namespace BOSS
         }
 
         // 데이터화
+        const String JsonFilename = FilePath.Left(FilePath.Length() - 4);
+        id_asset_read JsonAsset = Asset::OpenForRead(String::Format("%s.json", (chars) JsonFilename), assetpath);
         if(JsonAsset)
         {
             const sint32 JsonSize = Asset::Size(JsonAsset);

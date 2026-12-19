@@ -446,7 +446,7 @@
 
 #if defined(WIN32) || defined(_Windows) || defined(_WINDOWS) || \
     defined(_WIN32) || defined(__WIN32__)
-#  include BOSS_FAKEWIN_V_windows_h //original-code:<windows.h>  /* defines _WINDOWS_ macro */
+#include BOSS_FAKEWIN_V_windows_h //original-code:<windows.h>  /* defines _WINDOWS_ macro */
 #endif
 #endif /* PNG_VERSION_INFO_ONLY */
 

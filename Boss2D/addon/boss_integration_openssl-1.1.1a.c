@@ -1,7 +1,77 @@
 ﻿#include <boss.h>
 #if BOSS_NEED_ADDON_CURL | BOSS_NEED_ADDON_GIT | BOSS_NEED_ADDON_SSL | BOSS_NEED_ADDON_WEBRTC | BOSS_NEED_ADDON_WEBSOCKET
 
+// 빌드별 운영체제 난수원은 FakeWin이 함수를 치환하기 전에 연결합니다.
+#if BOSS_WASM
+    #include <emscripten/em_js.h>
+    EM_JS(int, boss_ssl_entropy, (unsigned char* ptr, size_t length), {
+        try {
+            var bytes = new Uint8Array(Math.min(length, 65536));
+            for(var i = 0; i < length; i += bytes.length) {
+                var chunk = bytes.subarray(0, Math.min(bytes.length, length - i));
+                globalThis.crypto.getRandomValues(chunk);
+                HEAPU8.set(chunk, ptr + i);
+            }
+            bytes.fill(0);
+            return 1;
+        } catch(e) {
+            return 0;
+        }
+    });
+#elif BOSS_MAC_OSX | BOSS_IPHONE
+    #include <stdlib.h>
+    static int boss_ssl_entropy(unsigned char* ptr, size_t length)
+    {
+        arc4random_buf(ptr, length);
+        return 1;
+    }
+#elif BOSS_LINUX | BOSS_ANDROID
+    #include <errno.h>
+    #include <fcntl.h>
+    #include <sys/syscall.h>
+    #include <unistd.h>
+    static int boss_ssl_entropy(unsigned char* ptr, size_t length)
+    {
+        // API 28 이전의 Android에서도 커널이 지원하면 getrandom을 사용합니다.
+        #if defined(SYS_getrandom)
+            while(length)
+            {
+                const long n = syscall(SYS_getrandom, ptr, length, 0);
+                if(n < 0 && errno == EINTR) continue;
+                if(n < 0 && errno == ENOSYS) break;
+                if(n <= 0) return 0;
+                ptr += n;
+                length -= n;
+            }
+            if(!length) return 1;
+        #endif
+        int fd;
+        do fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+        while(fd < 0 && errno == EINTR);
+        if(fd < 0) return 0;
+        while(length)
+        {
+            const ssize_t n = read(fd, ptr, length);
+            if(n < 0 && errno == EINTR) continue;
+            if(n <= 0) break;
+            ptr += n;
+            length -= n;
+        }
+        close(fd);
+        return length == 0;
+    }
+#elif BOSS_NEED_FORCED_FAKEWIN
+    static int boss_ssl_entropy(unsigned char* ptr, size_t length)
+    {
+        return 0; // 난수원 없는 강제 FakeWin 환경
+    }
+#endif
+
 #include <addon/boss_integration_openssl-1.1.1a.h>
+
+#if BOSS_ANDROID && !defined(_alloca)
+    #define _alloca(N) __builtin_alloca(N)
+#endif
 
 #if BOSS_WASM
     #undef _stat
@@ -152,8 +222,22 @@ NON_EMPTY_TRANSLATION_UNIT
 #include <addon/openssl-1.1.1a_for_boss/crypto/sha/sha512.c>
 #include <addon/openssl-1.1.1a_for_boss/crypto/sha/sha1_one.c>
 
+// 단일 번역 단위에서 SHA의 바이트 순서 매크로가 MD5에 남지 않도록 격리
+#if !defined(BOSS_SSL_KEEP_LEGACY_MD5) || !BOSS_SSL_KEEP_LEGACY_MD5
+    #pragma push_macro("DATA_ORDER_IS_BIG_ENDIAN")
+    #pragma push_macro("HOST_c2l")
+    #pragma push_macro("HOST_l2c")
+    #undef DATA_ORDER_IS_BIG_ENDIAN
+    #undef HOST_c2l
+    #undef HOST_l2c
+#endif
 #include <addon/openssl-1.1.1a_for_boss/crypto/md5/md5_dgst.c>
 #include <addon/openssl-1.1.1a_for_boss/crypto/md5/md5_one.c>
+#if !defined(BOSS_SSL_KEEP_LEGACY_MD5) || !BOSS_SSL_KEEP_LEGACY_MD5
+    #pragma pop_macro("HOST_l2c")
+    #pragma pop_macro("HOST_c2l")
+    #pragma pop_macro("DATA_ORDER_IS_BIG_ENDIAN")
+#endif
 
 #define u128 u128_BOSS
 #include <addon/openssl-1.1.1a_for_boss/crypto/ec/curve25519.c>
@@ -566,11 +650,7 @@ NON_EMPTY_TRANSLATION_UNIT
     #include <addon/openssl-1.1.1a_for_boss/crypto/rand/rand_unix.c>
     #include <addon/openssl-1.1.1a_for_boss/crypto/rand/rand_vms.c>
     #include <addon/openssl-1.1.1a_for_boss/crypto/rand/rand_win.c>
-#elif BOSS_LINUX | BOSS_MAC_OSX | BOSS_IPHONE | BOSS_WASM
-    static uint64_t get_time_stamp(void)
-    {
-        return time(NULL);
-    }
+#else
     static uint64_t get_timer_bits(void)
     {
         uint64_t res = OPENSSL_rdtsc();
@@ -590,26 +670,28 @@ NON_EMPTY_TRANSLATION_UNIT
     }
     size_t rand_pool_acquire_entropy(RAND_POOL *pool)
     {
+        const size_t needed = rand_pool_bytes_needed(pool, 1);
+        unsigned char* out = rand_pool_add_begin(pool, needed);
+        if(out)
+        {
+            if(!boss_ssl_entropy(out, needed))
+            {
+                OPENSSL_cleanse(out, needed);
+                rand_pool_add_end(pool, 0, 0);
+                return 0;
+            }
+            if(!rand_pool_add_end(pool, needed, 8 * needed)) return 0;
+        }
         return rand_pool_entropy_available(pool);
     }
     int rand_pool_add_nonce_data(RAND_POOL *pool)
     {
-        struct {
-            pid_t pid;
-            CRYPTO_THREAD_ID tid;
-            uint64_t time;
-        } data = { 0 };
-
-        /*
-         * Add process id, thread id, and a high resolution timestamp to
-         * ensure that the nonce is unique with high probability for
-         * different process instances.
-         */
-        data.pid = getpid();
-        data.tid = CRYPTO_THREAD_get_current_id();
-        data.time = get_time_stamp();
-
-        return rand_pool_add(pool, (unsigned char *)&data, sizeof(data), 0);
+        // FakeWin의 getpid 대신 별도의 OS 난수를 DRBG의 nonce로 사용합니다.
+        unsigned char nonce[16];
+        const int ok = boss_ssl_entropy(nonce, sizeof(nonce))
+            && rand_pool_add(pool, nonce, sizeof(nonce), 0);
+        OPENSSL_cleanse(nonce, sizeof(nonce));
+        return ok;
     }
     int rand_pool_add_additional_data(RAND_POOL *pool)
     {
@@ -627,27 +709,6 @@ NON_EMPTY_TRANSLATION_UNIT
         data.time = get_timer_bits();
 
         return rand_pool_add(pool, (unsigned char *)&data, sizeof(data), 0);
-    }
-#else
-    unsigned int arc4random()
-    {
-        return rand() & 0xFFFFFFFF;
-    }
-    int RAND_poll(void)
-    {
-        unsigned int rnd = 0, i;
-        unsigned char buf[ENTROPY_NEEDED];
-
-        for (i = 0; i < sizeof(buf); i++) {
-            if (i % 4 == 0)
-                rnd = arc4random();
-            buf[i] = rnd;
-            rnd >>= 8;
-        }
-        RAND_add(buf, sizeof(buf), ENTROPY_NEEDED);
-        memset(buf, 0, sizeof(buf));
-
-        return 1;
     }
 #endif
 void rc4_md5_enc(RC4_KEY *key, const void *in0, void *out,

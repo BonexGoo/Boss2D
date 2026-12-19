@@ -7,22 +7,20 @@ bool __LINK_ADDON_SSL__() {return true;} // 링크옵션 /OPT:NOREF가 안되서
 
 #if BOSS_NEED_ADDON_SSL
 
+#include <mutex>
 #include "boss_addon_ssl.hpp"
 
 extern "C"
 {
-    #include <addon/openssl-1.1.1a_for_boss/include/openssl/bio.h>
-    #include <addon/openssl-1.1.1a_for_boss/include/openssl/buffer.h>
     #include <addon/openssl-1.1.1a_for_boss/include/openssl/crypto.h>
     #include <addon/openssl-1.1.1a_for_boss/include/openssl/aes.h>
     #include <addon/openssl-1.1.1a_for_boss/include/openssl/evp.h>
-    #include <addon/openssl-1.1.1a_for_boss/include/openssl/err.h>
-    #include <addon/openssl-1.1.1a_for_boss/include/openssl/ssl.h>
+    #include <addon/openssl-1.1.1a_for_boss/include/openssl/sha.h>
+    #include <addon/openssl-1.1.1a_for_boss/include/openssl/hmac.h>
     #include <addon/openssl-1.1.1a_for_boss/include/openssl/rand.h>
 }
 
 #include <boss.hpp>
-#include <platform/boss_platform.hpp>
 
 // 등록과정
 namespace BOSS
@@ -35,6 +33,13 @@ namespace BOSS
     BOSS_DECLARE_ADDON_FUNCTION(Ssl, ToBASE64, chars, bytes, sint32)
     BOSS_DECLARE_ADDON_FUNCTION(Ssl, FromBASE64, buffer, chars)
     BOSS_DECLARE_ADDON_FUNCTION(Ssl, ToAES128, chars, bytes, sint32, bool, chars, chars)
+    BOSS_DECLARE_ADDON_FUNCTION(Ssl, FromAES128, buffer, chars, bool, chars, chars)
+    BOSS_DECLARE_ADDON_FUNCTION(Ssl, ToAES256GCM, buffer, bytes, sint32, bytes, sint32, bytes, sint32)
+    BOSS_DECLARE_ADDON_FUNCTION(Ssl, FromAES256GCM, buffer, bytes, sint32, bytes, sint32, bytes, sint32)
+    BOSS_DECLARE_ADDON_FUNCTION(Ssl, GenRandom, buffer, sint32)
+    BOSS_DECLARE_ADDON_FUNCTION(Ssl, ToHMACSHA256, buffer, bytes, sint32, bytes, sint32)
+    BOSS_DECLARE_ADDON_FUNCTION(Ssl, PBKDF2SHA256, buffer, bytes, sint32, bytes, sint32, sint32, sint32)
+    BOSS_DECLARE_ADDON_FUNCTION(Ssl, SecureFree, void, buffer)
     BOSS_DECLARE_ADDON_FUNCTION(Ssl, GenUUID, chars, void)
 
     static autorun Bind_AddOn_Ssl()
@@ -47,6 +52,13 @@ namespace BOSS
         Core_AddOn_Ssl_ToBASE64() = Customized_AddOn_Ssl_ToBASE64;
         Core_AddOn_Ssl_FromBASE64() = Customized_AddOn_Ssl_FromBASE64;
         Core_AddOn_Ssl_ToAES128() = Customized_AddOn_Ssl_ToAES128;
+        Core_AddOn_Ssl_FromAES128() = Customized_AddOn_Ssl_FromAES128;
+        Core_AddOn_Ssl_ToAES256GCM() = Customized_AddOn_Ssl_ToAES256GCM;
+        Core_AddOn_Ssl_FromAES256GCM() = Customized_AddOn_Ssl_FromAES256GCM;
+        Core_AddOn_Ssl_GenRandom() = Customized_AddOn_Ssl_GenRandom;
+        Core_AddOn_Ssl_ToHMACSHA256() = Customized_AddOn_Ssl_ToHMACSHA256;
+        Core_AddOn_Ssl_PBKDF2SHA256() = Customized_AddOn_Ssl_PBKDF2SHA256;
+        Core_AddOn_Ssl_SecureFree() = Customized_AddOn_Ssl_SecureFree;
         Core_AddOn_Ssl_GenUUID() = Customized_AddOn_Ssl_GenUUID;
         return true;
     }
@@ -56,50 +68,121 @@ namespace BOSS
 // 구현부
 namespace BOSS
 {
+    namespace
+    {
+        // Buffer 헤더와 EVP 여유 공간, String 내부의 2배 확장을 고려
+        const sint32 MaxBufferSize = 0x7FFFFF00;
+        const sint32 MaxTextSize = 0x3FFFFFFF;
+        const sint32 NonceSize = 12;
+        const sint32 TagSize = 16;
+        const sint32 PacketOverhead = NonceSize + TagSize;
+
+        bool ValidInput(bytes data, sint32 length)
+        {
+            return 0 <= length && length <= MaxBufferSize && (data || !length);
+        }
+
+        // 동봉 OpenSSL은 OPENSSL_THREADS 없이도 빌드되므로 공용 상태 접근을 직렬화
+        std::mutex& CryptoMutex()
+        {
+            static std::mutex Instance;
+            return Instance;
+        }
+
+        bool FillRandom(uint08* dst, sint32 length)
+        {
+            std::lock_guard<std::mutex> Lock(CryptoMutex());
+            return RAND_bytes(dst, length) == 1;
+        }
+
+        sint32 HexDigit(char c)
+        {
+            if('0' <= c && c <= '9') return c - '0';
+            if('a' <= c && c <= 'f') return c - 'a' + 10;
+            if('A' <= c && c <= 'F') return c - 'A' + 10;
+            return -1;
+        }
+
+        buffer HexDecode(chars text)
+        {
+            const size_t Length = boss_strlen(text);
+            if(!Length || Length > MaxTextSize || Length % 2) return nullptr;
+            buffer Result = Buffer::Alloc(BOSS_DBG (sint32) Length / 2);
+            for(size_t i = 0; i < Length; i += 2)
+            {
+                const sint32 Hi = HexDigit(text[i]);
+                const sint32 Lo = HexDigit(text[i + 1]);
+                if(Hi < 0 || Lo < 0)
+                {
+                    Buffer::Free(Result);
+                    return nullptr;
+                }
+                ((uint08*) Result)[i / 2] = (uint08) (Hi * 16 + Lo);
+            }
+            return Result;
+        }
+
+        String HexEncode(bytes data, sint32 length)
+        {
+            if(length > MaxTextSize / 2) return String();
+            static const char Digits[] = "0123456789abcdef";
+            chararray Text;
+            char* Dst = Text.AtDumping(0, 2 * length + 1);
+            for(sint32 i = 0; i < length; ++i)
+            {
+                Dst[2 * i] = Digits[data[i] >> 4];
+                Dst[2 * i + 1] = Digits[data[i] & 15];
+            }
+            Dst[2 * length] = '\0';
+            return String(Text);
+        }
+    }
+
     size_t BASE64Class::CalcedDecodeLength(const char* b64input)
     {
-        size_t len = boss_strlen(b64input), padding = 0;
-        if(b64input[len-1] == '=' && b64input[len-2] == '=') //last two chars are =
-            padding = 2;
-        else if(b64input[len-1] == '=') //last char is =
-            padding = 1;
-        return (len * 3) / 4 - padding;
+        if(!b64input) return 0;
+        const size_t Length = boss_strlen(b64input);
+        if(!Length || Length > MaxTextSize || Length % 4) return 0;
+        size_t Padding = 0;
+        if(b64input[Length - 1] == '=')
+            Padding = (b64input[Length - 2] == '=')? 2 : 1;
+        for(size_t i = 0; i < Length - Padding; ++i)
+        {
+            const char C = b64input[i];
+            if(!('A' <= C && C <= 'Z') && !('a' <= C && C <= 'z')
+                && !('0' <= C && C <= '9') && C != '+' && C != '/') return 0;
+        }
+        return Length / 4 * 3 - Padding;
     }
 
     buffer BASE64Class::Base64Decode(chars b64message)
     {
-        BIO *bio, *b64;
-        int decodeLen = CalcedDecodeLength(b64message);
-        buffer Result = Buffer::Alloc(BOSS_DBG decodeLen);
-
-        bio = BIO_new_mem_buf(b64message, -1);
-        b64 = BIO_new(BIO_f_base64());
-        bio = BIO_push(b64, bio);
-
-        BIO_set_flags(bio, BIO_FLAGS_BASE64_NO_NL); //Do not use newlines to flush buffer
-        int decodeLen2 = BIO_read(bio, Result, boss_strlen(b64message));
-        //length should equal decodeLen, else something went horribly wrong
-        BOSS_ASSERT("Base64Decode의 치명적인 오류입니다", decodeLen == decodeLen2);
-        BIO_free_all(bio);
-        return Result;
+        if(!b64message) return nullptr;
+        if(!*b64message) return Buffer::Alloc(BOSS_DBG 0);
+        const sint32 Size = (sint32) CalcedDecodeLength(b64message);
+        if(!Size) return nullptr;
+        // EVP_DecodeBlock은 '=' 패딩까지 포함해 4글자마다 3바이트를 기록
+        const sint32 Groups = (Size + 2) / 3;
+        buffer Result = Buffer::Alloc(BOSS_DBG Groups * 3);
+        uint08* Dst = (uint08*) Result;
+        if(EVP_DecodeBlock(Dst, (bytes) b64message, Groups * 4) != Groups * 3
+            || (Size < Groups * 3 && Dst[Size] != 0)
+            || (Size + 1 < Groups * 3 && Dst[Size + 1] != 0))
+        {
+            Customized_AddOn_Ssl_SecureFree(Result);
+            return nullptr;
+        }
+        return Buffer::Realloc(BOSS_DBG Result, Size);
     }
 
     String BASE64Class::Base64Encode(bytes data, size_t length)
     {
-        BIO *bio, *b64;
-        BUF_MEM* bufferPtr;
-
-        b64 = BIO_new(BIO_f_base64());
-        bio = BIO_new(BIO_s_mem());
-        bio = BIO_push(b64, bio);
-
-        BIO_set_flags(bio, BIO_FLAGS_BASE64_NO_NL); //Ignore newlines - write everything in one line
-        BIO_write(bio, data, length);
-        BIO_flush(bio);
-        BIO_get_mem_ptr(bio, &bufferPtr);
-        BIO_set_close(bio, BIO_NOCLOSE);
-        BIO_free_all(bio);
-        return String((chars) bufferPtr->data, bufferPtr->length);
+        if(!data || !length || length > (MaxTextSize / 4) * 3) return String();
+        const sint32 Size = ((sint32) length + 2) / 3 * 4;
+        chararray Text;
+        uint08* Dst = (uint08*) Text.AtDumping(0, Size + 1);
+        if(EVP_EncodeBlock(Dst, data, (sint32) length) != Size) return String();
+        return String(Text);
     }
 
     id_md5 Customized_AddOn_Ssl_CreateMD5(void)
@@ -123,7 +206,7 @@ namespace BOSS
         MD5_Final(OldMD5->mDigest, &OldMD5->mCTX);
         OPENSSL_cleanse(&OldMD5->mCTX, sizeof(OldMD5->mCTX));
 
-        static char Result[2 * MD5_DIGEST_LENGTH + 1];
+        static thread_local char Result[2 * MD5_DIGEST_LENGTH + 1];
         for(sint32 i = 0; i < MD5_DIGEST_LENGTH; ++i)
             boss_snprintf(&Result[2 * i], 3, "%02x", (uint32) OldMD5->mDigest[i]);
         delete OldMD5;
@@ -133,7 +216,7 @@ namespace BOSS
     void Customized_AddOn_Ssl_UpdateMD5(id_md5 md5, bytes binary, sint32 length)
     {
         MD5Class* CurMD5 = (MD5Class*) md5;
-        if(!CurMD5) return;
+        if(!CurMD5 || !ValidInput(binary, length)) return;
 
         MD5_Update(&CurMD5->mCTX, binary, length);
     }
@@ -141,9 +224,10 @@ namespace BOSS
     chars Customized_AddOn_Ssl_ToMD5(bytes binary, sint32 length)
     {
         unsigned char Digest[MD5_DIGEST_LENGTH];
+        if(!ValidInput(binary, length)) return "";
         MD5(binary, length, Digest);
 
-        static char Result[2 * MD5_DIGEST_LENGTH + 1];
+        static thread_local char Result[2 * MD5_DIGEST_LENGTH + 1];
         for(sint32 i = 0; i < MD5_DIGEST_LENGTH; ++i)
             boss_snprintf(&Result[2 * i], 3, "%02x", (uint32) Digest[i]);
         return Result;
@@ -152,16 +236,17 @@ namespace BOSS
     chars Customized_AddOn_Ssl_ToSHA256(bytes binary, sint32 length, bool base64)
     {
         unsigned char Digest[SHA256_DIGEST_LENGTH];
+        if(!ValidInput(binary, length)) return "";
         SHA256(binary, length, Digest);
 
         if(base64)
         {
-            static String Result;
+            String& Result = *BOSS_STORAGE_SYS(String);
             Result = BASE64Class::Base64Encode(Digest, SHA256_DIGEST_LENGTH);
             return Result;
         }
 
-        static char Result[2 * SHA256_DIGEST_LENGTH + 1];
+        static thread_local char Result[2 * SHA256_DIGEST_LENGTH + 1];
         for(sint32 i = 0; i < SHA256_DIGEST_LENGTH; ++i)
             boss_snprintf(&Result[2 * i], 3, "%02x", (uint32) Digest[i]);
         return Result;
@@ -169,7 +254,8 @@ namespace BOSS
 
     chars Customized_AddOn_Ssl_ToBASE64(bytes binary, sint32 length)
     {
-        static String Result;
+        String& Result = *BOSS_STORAGE_SYS(String);
+        if(!ValidInput(binary, length)) return "";
         Result = BASE64Class::Base64Encode(binary, length);
         return Result;
     }
@@ -179,46 +265,144 @@ namespace BOSS
         return BASE64Class::Base64Decode(base64);
     }
 
+    void Customized_AddOn_Ssl_SecureFree(buffer data)
+    {
+        if(!data) return;
+        OPENSSL_cleanse(data, (size_t) Buffer::CountOf(data));
+        Buffer::Free(data);
+    }
+
+    buffer Customized_AddOn_Ssl_GenRandom(sint32 length)
+    {
+        if(length <= 0 || MaxBufferSize < length) return nullptr;
+        buffer Result = Buffer::Alloc(BOSS_DBG length);
+        if(FillRandom((uint08*) Result, length)) return Result;
+        Customized_AddOn_Ssl_SecureFree(Result);
+        return nullptr;
+    }
+
+    buffer Customized_AddOn_Ssl_ToHMACSHA256(bytes binary, sint32 length, bytes key, sint32 keylength)
+    {
+        if(!ValidInput(binary, length) || !ValidInput(key, keylength) || !keylength) return nullptr;
+        std::lock_guard<std::mutex> Lock(CryptoMutex());
+        buffer Result = Buffer::Alloc(BOSS_DBG SHA256_DIGEST_LENGTH);
+        unsigned int Size = 0;
+        if(HMAC(EVP_sha256(), key, keylength, binary, length, (uint08*) Result, &Size)
+            && Size == SHA256_DIGEST_LENGTH) return Result;
+        Customized_AddOn_Ssl_SecureFree(Result);
+        return nullptr;
+    }
+
+    buffer Customized_AddOn_Ssl_PBKDF2SHA256(bytes password, sint32 passlength, bytes salt, sint32 saltlength,
+        sint32 iterations, sint32 length)
+    {
+        if(!ValidInput(password, passlength) || !ValidInput(salt, saltlength) || !saltlength
+            || iterations <= 0 || length <= 0 || MaxBufferSize < length) return nullptr;
+        std::lock_guard<std::mutex> Lock(CryptoMutex());
+        buffer Result = Buffer::Alloc(BOSS_DBG length);
+        if(PKCS5_PBKDF2_HMAC((chars) password, passlength, salt, saltlength, iterations,
+            EVP_sha256(), length, (uint08*) Result) == 1) return Result;
+        Customized_AddOn_Ssl_SecureFree(Result);
+        return nullptr;
+    }
+
+    static buffer AES128CBC(bool encrypt, bytes binary, sint32 length, chars key, chars iv)
+    {
+        if(!key || !iv || !ValidInput(binary, length)) return nullptr;
+        if(!encrypt && (!length || length % AES_BLOCK_SIZE)) return nullptr;
+
+        std::lock_guard<std::mutex> Lock(CryptoMutex());
+        EVP_CIPHER_CTX* Ctx = EVP_CIPHER_CTX_new();
+        if(!Ctx) return nullptr;
+        buffer Result = Buffer::Alloc(BOSS_DBG length + EVP_MAX_BLOCK_LENGTH);
+        uint08* Dst = (uint08*) Result;
+        int Size = 0, Tail = 0;
+        const bool Ok = EVP_CipherInit_ex(Ctx, EVP_aes_128_cbc(), nullptr, (bytes) key, (bytes) iv, encrypt) == 1
+            && (!length || EVP_CipherUpdate(Ctx, Dst, &Size, binary, length) == 1)
+            && EVP_CipherFinal_ex(Ctx, Dst + Size, &Tail) == 1;
+        EVP_CIPHER_CTX_free(Ctx);
+        if(Ok) return Buffer::Realloc(BOSS_DBG Result, Size + Tail);
+        Customized_AddOn_Ssl_SecureFree(Result);
+        return nullptr;
+    }
+
     chars Customized_AddOn_Ssl_ToAES128(bytes binary, sint32 length, bool base64, chars key, chars iv)
     {
-        EVP_CIPHER_CTX ctx;
-        memset(&ctx, 0, sizeof(EVP_CIPHER_CTX));
-
-        EVP_CIPHER_CTX_init(&ctx);
-	    EVP_EncryptInit(&ctx, EVP_aes_128_cbc(), (bytes) key, (bytes) iv);
-
-        sint32 BufferSize = length + EVP_MAX_BLOCK_LENGTH;
-        uint08* Cipher = new uint08[BufferSize];
-        memset(Cipher, 0, length);
-
-        sint32 UpdateLength = 0, FinalUpdate = 0;
-        EVP_EncryptUpdate(&ctx, Cipher, &UpdateLength, binary, length);
-	    EVP_EncryptFinal(&ctx, Cipher + UpdateLength, &FinalUpdate);
-        const sint32 CipherSize = UpdateLength + FinalUpdate;
-	    EVP_CIPHER_CTX_cleanup(&ctx);
-
-        if(base64)
-        {
-            static String Result;
-            Result = BASE64Class::Base64Encode(Cipher, CipherSize);
-            delete[] Cipher;
-            return Result;
-        }
-
-        static String Result;
-        for(sint32 i = 0; i < CipherSize; ++i)
-        {
-            char OneHex[3];
-            boss_snprintf(OneHex, 3, "%02x", (uint32) Cipher[i]);
-            Result += OneHex;
-        }
-        delete[] Cipher;
+        const sint32 MaxSize = (base64)? MaxTextSize / 4 * 3 : MaxTextSize / 2;
+        if(length > MaxSize - AES_BLOCK_SIZE) return "";
+        buffer Cipher = AES128CBC(true, binary, length, key, iv);
+        if(!Cipher) return "";
+        // 기존 두 문자열 형식의 반환 버퍼 수명을 각각 유지
+        String& Result = (base64)? *BOSS_STORAGE_SYS(String) : *BOSS_STORAGE_SYS(String);
+        const sint32 Size = Buffer::CountOf(Cipher);
+        Result = (base64)? BASE64Class::Base64Encode((bytes) Cipher, Size) : HexEncode((bytes) Cipher, Size);
+        Buffer::Free(Cipher);
         return Result;
+    }
+
+    buffer Customized_AddOn_Ssl_FromAES128(chars cipher, bool base64, chars key, chars iv)
+    {
+        if(!cipher || !key || !iv) return nullptr;
+        buffer Cipher = (base64)? BASE64Class::Base64Decode(cipher) : HexDecode(cipher);
+        if(!Cipher) return nullptr;
+        buffer Plain = AES128CBC(false, (bytes) Cipher, Buffer::CountOf(Cipher), key, iv);
+        Buffer::Free(Cipher);
+        return Plain;
+    }
+
+    // 패킷은 nonce(12) + 암호문 + tag(16). AAD는 패킷에 저장하지 않음
+    static buffer AES256GCM(bool encrypt, bytes data, sint32 length, bytes key, sint32 keylength,
+        bytes aad, sint32 aadlength)
+    {
+        if(!key || keylength != 32 || !ValidInput(data, length) || !ValidInput(aad, aadlength))
+            return nullptr;
+        if(!encrypt && length < PacketOverhead) return nullptr;
+
+        const sint32 PayloadSize = (encrypt)? length : length - PacketOverhead;
+        const sint32 ResultSize = (encrypt)? length + PacketOverhead : PayloadSize;
+        buffer Result = Buffer::Alloc(BOSS_DBG ResultSize + EVP_MAX_BLOCK_LENGTH);
+        uint08* Out = (uint08*) Result;
+        const bytes Nonce = (encrypt)? Out : data;
+        const bytes Src = (encrypt)? data : data + NonceSize;
+        uint08* Dst = (encrypt)? Out + NonceSize : Out;
+
+        std::lock_guard<std::mutex> Lock(CryptoMutex());
+        EVP_CIPHER_CTX* Ctx = EVP_CIPHER_CTX_new();
+        int Ignored = 0, Size = 0, Tail = 0;
+        const bool Ok = Ctx
+            && (!encrypt || RAND_bytes(Out, NonceSize) == 1)
+            && EVP_CipherInit_ex(Ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr, encrypt) == 1
+            && EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_SET_IVLEN, NonceSize, nullptr) == 1
+            && EVP_CipherInit_ex(Ctx, nullptr, nullptr, key, Nonce, encrypt) == 1
+            && (!aadlength || EVP_CipherUpdate(Ctx, nullptr, &Ignored, aad, aadlength) == 1)
+            && (!PayloadSize || EVP_CipherUpdate(Ctx, Dst, &Size, Src, PayloadSize) == 1)
+            && (encrypt || EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_SET_TAG, TagSize,
+                const_cast<uint08*>(Src + PayloadSize)) == 1)
+            && EVP_CipherFinal_ex(Ctx, Dst + Size, &Tail) == 1
+            && Size + Tail == PayloadSize
+            && (!encrypt || EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_GET_TAG, TagSize, Dst + PayloadSize) == 1);
+        EVP_CIPHER_CTX_free(Ctx);
+        if(Ok) return Buffer::Realloc(BOSS_DBG Result, ResultSize);
+        // Final의 인증이 끝나기 전에는 평문을 반환하지 않음
+        Customized_AddOn_Ssl_SecureFree(Result);
+        return nullptr;
+    }
+
+    buffer Customized_AddOn_Ssl_ToAES256GCM(bytes binary, sint32 length, bytes key, sint32 keylength,
+        bytes aad, sint32 aadlength)
+    {
+        return AES256GCM(true, binary, length, key, keylength, aad, aadlength);
+    }
+
+    buffer Customized_AddOn_Ssl_FromAES256GCM(bytes packet, sint32 length, bytes key, sint32 keylength,
+        bytes aad, sint32 aadlength)
+    {
+        return AES256GCM(false, packet, length, key, keylength, aad, aadlength);
     }
 
     chars Customized_AddOn_Ssl_GenUUID(void)
     {
-        static String Result;
+        String& Result = *BOSS_STORAGE_SYS(String);
         union
         {
             struct
@@ -233,7 +417,7 @@ namespace BOSS
             uint8_t mRnd[16];
         } NewUuid;
 
-        if(RAND_bytes(NewUuid.mRnd, sizeof(NewUuid)) != 0)
+        if(FillRandom(NewUuid.mRnd, sizeof(NewUuid)))
         {
             // Refer Section 4.2 of RFC-4122
             // https://tools.ietf.org/html/rfc4122#section-4.2
