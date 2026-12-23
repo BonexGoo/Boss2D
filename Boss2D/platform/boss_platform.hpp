@@ -117,8 +117,9 @@ public:
     /// @param visible : 보여짐여부
     static void SetWindowVisible(bool visible);
 
-    /// @brief 윈도우를 최상위로 올림
-    static void SetWindowRaise();
+    /// @brief 창을 한 번 앞으로 올립니다. 항상 위에 표시하는 설정은 변경하지 않습니다.
+    /// @param noActivate : Windows에서 true이면 창을 활성화하지 않고 앞에 배치합니다. 기본값 false이면 기존 플랫폼 동작을 사용합니다.
+    static void SetWindowRaise(bool noActivate = false);
 
     /// @brief 최상위 윈도우스타일 변경
     /// @param enable : 활성여부
@@ -173,7 +174,8 @@ public:
     static void CallWindowWebJSFunction(chars script, sint32 matchid = 0);
 
     /// @brief 윈도우 강조하기
-    static void SetWindowFlash();
+    /// @param once : true이면 Windows에서 한 번만 강조합니다. 기본값 false이면 기존 작업 표시줄 알림을 사용합니다.
+    static void SetWindowFlash(bool once = false);
 
     /// @brief 윈도우마스크 설정
     /// @param image : 마스킹할 이미지(nullptr이면 마스킹옵션이 제거됨)
@@ -385,6 +387,11 @@ public:
         /// @param type : 버튼타입
         /// @return 버튼결과(0-긍정, 1-부정, 2-무시)
         static sint32 MessageDialog(chars title, chars text, DialogButtonType type = DBT_Ok);
+
+        /// @brief 로컬 HTML 문서를 열도록 요청합니다.
+        /// @param path : 열려는 HTML 파일의 절대 경로
+        /// @return 열기 요청을 전달하면 true, 지원하지 않거나 요청에 실패하면 false
+        static bool OpenLocalDocument(chars path);
 
         /// @brief 응용프로그램 다이얄로그 열기
         /// @param exepath : 실행파일의 경로
@@ -719,10 +726,121 @@ public:
         static sint32 GetOSScale();
 
         /// @brief 현재 실행중인 프로그램들의 정보
-        /// @param programs : 프로그램들의 정보를 받을 변수
+        /// @param programs : 프로그램들의 정보를 받을 변수. Windows에서는 같은 프로세스의 직접 소유 창이
+        ///     화면에 표시되고 최소화되지 않은 경우에만 해당 창의 핸들을 ownerhandle 필드로 제공합니다.
+        ///     owned 필드는 소유 창이 있으면 1, 없으면 0입니다. 소유 창의 표시 상태나 소속 프로세스와 무관합니다.
         /// @param visible_only : 보여지는 프로그램만으로 제한
         /// @return 프로그램들의 수량
         static sint32 EnumPrograms(Context& programs, bool visible_only);
+
+        /// @brief Windows에서 기존 사각형과 클릭 고리를 호스트에 맞춰 정렬합니다. 호스트 순서와 포커스는 바꾸지 않습니다.
+        /// @param host : 현재 UI 스레드가 소유한 호스트 창 핸들
+        /// @return 표시할 레이어가 없거나 정렬 성공 시 true, 정렬 실패 또는 미지원 시 false
+        static bool SyncWindowOutlines(sint64 host);
+
+        /// @brief Windows에서 대상이 앞에 있음을 확인한 뒤 호스트를 한 번 올립니다. 최상위 고정이나 활성화는 하지 않습니다.
+        /// @param host : 현재 UI 스레드가 소유한 호스트 창 핸들
+        /// @param targetPid : 선택한 대상의 프로세스 ID
+        /// @param raise : PrepareProgramWindow에서 대상이 호스트 앞에 있는 것으로 확인한 경우에만 true
+        /// @param attempted : 실제 순서 변경을 요청했으면 true입니다. 같은 역전이 지속되면 재시도하지 않습니다.
+        /// @param target : 선택한 본창 핸들. 지정 시 해당 본창과 그 소유 팝업만 전경 대상으로 허용합니다.
+        /// @return 일반 창 그룹 안에서 순서 변경 요청이 성공하면 true. 결과는 PrepareProgramWindow로 다시 확인합니다.
+        static bool UpdateProgramFrameOrder(sint64 host, sint64 targetPid, bool raise, bool& attempted, sint64 target = 0);
+
+        /// @brief Windows에서 대상 창의 최소화 상태와 표시 순서를 확인하고 필요하면 비동기 복원을 요청합니다.
+        /// @param hwnd : EnumPrograms에서 선택한 대상 창 핸들(windowhandle)
+        /// @param pid : 선택한 창의 프로세스 ID(processid)
+        /// @param identity : 선택한 프로세스의 실행 파일 경로(filepath)
+        /// @param host : 표시 순서를 비교할 현재 프로세스의 최상위 창 핸들. 0이면 순서 확인 생략
+        /// @param restore : true이면 최소화된 기준 창에 한 번 복원을 요청합니다. 복원 완료는 false로 다시 조회합니다.
+        /// @param minimized : 호출 시점에 기준 창이 최소화되어 있었는지 받을 포인터. 복원을 요청해도 true이며 nullptr로 생략 가능
+        /// @param above : 기준 창이나 같은 프로세스의 활성 팝업이 host보다 앞이면 true를 받습니다. 최소화 중에는 false이며 nullptr로 생략 가능
+        /// @param window : 같은 대상으로 OpenProgramWindow에서 받은 핸들. 0이면 hwnd 자체를 기준으로 확인합니다.
+        /// @return 대상 확인과 요청이 성공하면 true, 대상이 바뀌었거나 요청 실패 또는 미지원 환경에서는 false
+        static bool PrepareProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 host, bool restore, bool* minimized, bool* above, ublock window = 0);
+
+        /// @brief 외부 창에 접근할 핸들을 얻습니다. 핸들의 사용과 해제는 호출한 스레드에서 수행합니다.
+        /// @param hwnd : EnumPrograms가 반환한 창 핸들(windowhandle)
+        /// @param pid : 대상 창의 프로세스 ID(processid). Android에서는 사용하지 않음
+        /// @param identity : 같은 목록 항목의 실행 파일 경로(filepath). Android에서는 대상 패키지명
+        /// @param overlay : Windows에서 대상 위에 표시하는 현재 프로세스의 투명 창 핸들. 사용하지 않으면 0이며 Android에서는 무시합니다.
+        /// @param followOwner : Windows에서 같은 프로세스의 소유 창을 기준으로 활성 팝업까지 추적할지 여부. 기본값은 지정한 창만 사용
+        /// @return CloseProgramWindow로 해제할 핸들. 대상 확인에 실패하면 0
+        static ublock OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay = 0, bool followOwner = false);
+
+        /// @brief 외부 창의 접근 핸들을 해제합니다. 대상 프로그램은 계속 실행됩니다.
+        /// @param window : OpenProgramWindow에서 반환한 핸들
+        static void CloseProgramWindow(ublock window);
+
+        /// @brief 대상 창을 다시 확인하고 화면에서 클라이언트 영역이 차지하는 위치를 구합니다.
+        /// @param window : OpenProgramWindow에서 반환한 핸들
+        /// @param rect : 성공 시 화면 좌표로 받는 영역(물리 픽셀 단위, 오른쪽과 아래쪽 경계 제외)
+        /// @param overlay : 투명 창의 클라이언트 영역을 받을 포인터(화면 물리 픽셀 좌표). 해당 창이 없으면 빈 영역이며 nullptr로 생략 가능
+        /// @param popup : 소유 창 추적 시 활성 팝업의 클라이언트 화면 좌표(물리 픽셀)를 받습니다. 팝업이 없으면 빈 영역, nullptr로 생략 가능
+        /// @param closed : Windows에서 기준 창이 소멸했거나 핸들이 재사용되었거나 프로세스가 종료된 경우 true를 받습니다.
+        ///     팝업만 닫힌 경우, 확인할 수 없는 경우 및 미지원 환경에서는 false이며 nullptr로 생략 가능
+        /// @param popupDepth : Windows에서 기준 창부터 활성 팝업까지의 소유 관계 깊이를 받습니다. 직속 팝업은 1, 그 안의 팝업은 2 이상입니다.
+        ///     기준 창, 조회 실패 또는 미지원 환경에서는 0이며 nullptr로 생략 가능
+        /// @param minimized : Windows에서 원래 프로세스와 스레드의 기준 창이 최소화된 상태이면 true를 받습니다.
+        ///     팝업이나 덮개 창만 최소화된 경우, 상태를 확인할 수 없는 경우 및 미지원 환경에서는 false이며 nullptr로 생략 가능
+        /// @param maximized : Windows에서 핸들을 연 뒤 같은 기준 창이 새로 최대화되거나 전체 화면 또는 덮개보다 크게 확대되면 true입니다.
+        ///     크기 변경으로 함수가 false를 반환할 때도 확인할 수 있습니다. 팝업, 단순 이동, 미지원 환경은 false이며 nullptr로 생략 가능합니다.
+        /// @note 추적 중에는 매 캡처 전에 호출합니다. rect는 본창이고 이후 캡처와 입력 좌표는 현재 활성 창을 기준으로 합니다.
+        /// @return 영역을 얻으면 true, 창이 최소화되거나 이동했거나 유효하지 않으면 false
+        static bool GetProgramBounds(ublock window, rect128& rect, rect128* overlay = nullptr, rect128* popup = nullptr, bool* closed = nullptr, sint32* popupDepth = nullptr, bool* minimized = nullptr, bool* maximized = nullptr);
+
+        /// @brief 입력을 받지 않는 사각형과 타원 외곽선을 독립된 레이어에 표시하거나 지웁니다. 창을 소유한 스레드에서 호출합니다.
+        /// @param hwnd : 현재 프로세스의 최상위 창 핸들. 창이 이동하거나 크기가 바뀌면 다시 호출합니다.
+        /// @param rects : 클라이언트 왼쪽 위 기준의 물리 픽셀 영역 배열(오른쪽과 아래쪽 경계 제외). 지울 때는 nullptr 가능
+        /// @param colors : 각 외곽선의 색상 배열(0xAARRGGBB, 알파 곱셈 전). 지울 때는 nullptr 가능
+        /// @param count : 두 배열의 원소 수. 0이면 ellipse로 선택한 레이어만 지웁니다.
+        /// @param thickness : 각 영역 안쪽으로 그릴 선의 두께(물리 픽셀, 1 이상). 지울 때는 무시합니다.
+        /// @param ellipse : true이면 각 영역에 내접한 타원, false이면 사각형 레이어를 선택합니다.
+        /// @note Windows에서는 두 레이어가 호스트 바로 위에 표시됩니다. 창 순서만 바뀐 경우 SyncWindowOutlines로 정렬합니다. 효과가 끝나면 ellipse를 true로 두고 count를 0으로 지정해 지웁니다.
+        /// @param captureExcluded : Windows에서 선택한 레이어의 캡처 제외가 확인되면 true를 받습니다. 지우거나 미지원 환경에서는 false이며 nullptr로 생략 가능
+        /// @return 표시 또는 지우기에 성공하면 true, 잘못된 인자나 미지원 환경에서는 false
+        static bool SetWindowOutlines(sint64 hwnd, const rect128* rects, const uint32* colors, sint32 count, sint32 thickness, bool ellipse = false, bool* captureExcluded = nullptr);
+
+        /// @brief 대상 창의 클라이언트 영역을 캡처하고 지정한 상단 영역을 검은색으로 채웁니다.
+        /// @note Android는 접근성 서비스에서 읽은 컨트롤의 위치와 상태를 RGB 이미지로 표현합니다.
+        /// @param window : OpenProgramWindow에서 반환한 핸들
+        /// @param rgb : 캡처 결과를 받을 RGB 바이트 배열(왼쪽 위부터 행 단위, 픽셀당 3바이트, 행 패딩 없음)
+        /// @param width : 캡처한 이미지의 너비를 받을 변수(픽셀)
+        /// @param height : 캡처한 이미지의 높이를 받을 변수(픽셀)
+        /// @param mask : 전체 높이에서 가릴 상단 비율(0~50%, 0이면 가리지 않음)
+        /// @param reason : 실패 원인을 받을 선택 인자. 성공하면 nullptr, 실패하면 해제할 필요 없는 코드 문자열
+        /// @note switch(팝업 또는 창 순서 전환 중), invalid(인자), target(창 변경), protected(보호), hidden(숨김), overlay:N/9(투명 창이 입력을 받은 표본 수), covered(다른 창 가림),
+        ///       visibility(가시성 확인 실패), stopped(중지), copy(픽셀 복사 실패), uniform(단색), unavailable(사용 불가)
+        /// @return 캡처에 성공하면 true, 실패하면 false
+        static bool CaptureProgramWindow(ublock window, uint08s& rgb, sint32& width, sint32& height, sint32 mask, chars* reason = nullptr);
+
+        /// @brief 최근 캡처로 검증한 대상에 Windows 시스템 마우스 또는 Android 접근성 입력을 전달합니다.
+        /// @param window : OpenProgramWindow로 연 접근 핸들. 한 번의 입력에 최근 캡처 하나를 사용합니다.
+        /// @param kind : 0은 왼쪽 클릭 또는 탭, 1은 드래그 또는 스와이프
+        /// @param x : 클라이언트 캡처의 왼쪽 위를 기준으로 한 시작 X좌표(물리 픽셀)
+        /// @param y : 클라이언트 캡처의 왼쪽 위를 기준으로 한 시작 Y좌표(물리 픽셀)
+        /// @param x2 : 드래그 종료 X좌표(물리 픽셀, 클릭 시 무시)
+        /// @param y2 : 드래그 종료 Y좌표(물리 픽셀, 클릭 시 무시)
+        /// @param stop : 중단 여부를 반환하는 콜백. Windows에서 이동과 누름 도중에도 호출합니다. nullptr로 생략 가능
+        /// @param data : stop 호출 시 전달하는 사용자 데이터. nullptr로 생략 가능
+        /// @param beforeDown : Windows에서 캡처 확인 후 누르기를 시도하기 전에 중단되면 true를 받습니다. 전송을 시도했거나 미지원 환경이면 false이며 nullptr로 생략 가능
+        /// @note Windows에서 왼쪽 버튼을 누른 직후 기준 창이 닫히거나 최소화되어도 버튼 해제까지 전송하면 클릭 성공으로 처리합니다.
+        /// @return 입력을 전송하면 true, 대상 변경, 중단 또는 전송 실패 시 false
+        static bool SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload) = nullptr, payload data = nullptr, bool* beforeDown = nullptr);
+
+        /// @brief 전용 작업 스레드에서 Esc 단축키를 등록하거나 해제합니다. Windows 전용입니다.
+        /// @param enable : true로 등록한 후 같은 작업 스레드에서 false로 해제합니다.
+        /// @return 등록 또는 해제에 성공하면 true, 단축키 충돌이나 미지원 환경이면 false
+        static bool SetProgramBreakMonitor(bool enable);
+
+        /// @brief Windows의 Esc, Pause, Break 키 상태 또는 Android 세션의 중단 여부를 확인합니다.
+        /// @return 중단해야 하면 true. Esc 감시 등록 중에는 중단 상태를 해제할 때까지 유지합니다.
+        static bool IsProgramBreak();
+
+        /// @brief 최근 캡처 영역에 있는 컨트롤의 이름, 경계와 입력 가능 여부를 조회합니다.
+        /// @param window : OpenProgramWindow에서 반환한 핸들
+        /// @return 캡처 이미지 기준 좌표를 포함하는 JSON 배열 문자열. 미지원 시 빈 배열, 조회 실패 시 빈 문자열
+        static String GetProgramControls(ublock window);
 
         /// @brief 디바이스ID 얻기
         /// @return 디바이스ID
@@ -1776,6 +1894,12 @@ public:
     class Sound
     {
     public:
+        /// @brief Windows에서 메모리의 PCM WAV를 한 번 재생하고 재생이 끝날 때까지 기다립니다.
+        /// @param data : 44바이트 기본 헤더를 포함한 8비트 또는 16비트 모노·스테레오 WAV 버퍼. 함수가 반환될 때까지 유지합니다.
+        /// @param size : 헤더를 포함한 전체 버퍼 크기(바이트)
+        /// @return 재생 성공 시 true, 형식 오류나 재생 실패 또는 미지원 플랫폼에서는 false
+        static bool PlayWave(bytes data, sint32 size);
+
         /// @brief 사운드장치 리스팅
         /// @param spec : json형태로 사운드장치들의 스펙을 받음(선택사항)
         /// @return 존재하는 모든 사운드장치이름

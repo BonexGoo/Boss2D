@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="window_access_description">분할 화면에서 선택한 앱의 버튼과 목록을 읽고, 테스트를 시작하면 해당 앱에서 탭과 스크롤을 수행합니다. 화면 구조와 실행 결과는 기기 안에서 처리합니다. 테스트 중 중지 버튼을 누르거나 테스트 앱을 닫으면 입력을 멈춥니다.</string>
+</resources>

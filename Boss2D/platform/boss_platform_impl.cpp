@@ -7,13 +7,16 @@
 #include <limits>
 
 #if BOSS_WINDOWS
+    #include <algorithm>
     #include <shlobj.h>
     #pragma comment(lib, "uuid.lib")
     #pragma comment(lib, "user32.lib")
+    #pragma comment(lib, "gdi32.lib")
     #pragma comment(lib, "comdlg32.lib")
     #pragma comment(lib, "ole32.lib")
     #pragma comment(lib, "shell32.lib")
     #pragma comment(lib, "advapi32.lib")
+    #include <mmsystem.h>
     #include <pdh.h>
     #pragma comment(lib, "pdh.lib")
     #include <psapi.h>
@@ -693,9 +696,639 @@ namespace BOSS
                 #endif
             }
 
+            #if BOSS_WINDOWS
+            namespace
+            {
+                template<typename PROC> PROC ProgramProc(chars name, wchars dll = L"user32.dll")
+                {
+                    const auto module = GetModuleHandleW(dll);
+                    const auto address = module ? GetProcAddress(module, name) : nullptr;
+                    PROC proc;
+                    std::memcpy(&proc, &address, sizeof(proc));
+                    return proc;
+                }
+
+                // 다른 DPI 설정의 창도 캡처와 좌표 검사는 물리 픽셀로 통일
+                struct ProgramDpi
+                {
+                    using SetDpi = HANDLE (WINAPI*)(HANDLE);
+                    SetDpi set = ProgramProc<SetDpi>("SetThreadDpiAwarenessContext");
+                    HANDLE old = set ? set((HANDLE) (INT_PTR) -4) : nullptr;
+                    ~ProgramDpi() {if(old) set(old);}
+                };
+
+                bool ProgramRect(HWND h, RECT& r)
+                {
+                    POINT p = {};
+                    return !(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYOUTRTL)
+                        && GetClientRect(h, &r) && !IsRectEmpty(&r) && ClientToScreen(h, &p) && OffsetRect(&r, p.x, p.y);
+                }
+
+                //bx261222 외곽선은 소유 창의 픽셀과 입력 영역을 바꾸지 않는 별도 표시 레이어에 그린다.
+                struct OutlineLayer
+                {
+                    HWND owner, window;
+                    bool isEllipse;
+                    static LONG_PTR Tag(bool ellipse) {static int tags[2]; return (LONG_PTR) &tags[ellipse ? 1 : 0];}
+                    static constexpr DWORD Style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                    static constexpr DWORD Exclude = 0x11; // WDA_EXCLUDEFROMCAPTURE
+
+                    static bool SupportsExclusion()
+                    {
+                        // 구버전은 0x11을 검은 영역으로 대체하므로 실제 빌드와 DWM 합성을 먼저 확인한다.
+                        static const bool supported = []()
+                        {
+                            auto version = ProgramProc<LONG (WINAPI*)(OSVERSIONINFOW*)>("RtlGetVersion", L"ntdll.dll");
+                            OSVERSIONINFOW os = {};
+                            os.dwOSVersionInfoSize = sizeof(os);
+                            return version && version(&os) == 0 && os.dwBuildNumber >= 19041;
+                        }();
+                        if(!supported) return false;
+                        auto composing = ProgramProc<HRESULT (WINAPI*)(BOOL*)>("DwmIsCompositionEnabled", L"dwmapi.dll");
+                        BOOL enabled = FALSE;
+                        return composing && SUCCEEDED(composing(&enabled)) && enabled;
+                    }
+
+                    static bool Excluded(HWND h)
+                    {
+                        DWORD affinity = 0;
+                        return h && SupportsExclusion() && GetWindowDisplayAffinity(h, &affinity) && affinity == Exclude;
+                    }
+
+                    static bool Matches(HWND h, HWND host, DWORD tid)
+                    {
+                        DWORD pid = 0;
+                        if(!host || !tid || GetWindowThreadProcessId(h, &pid) != tid || pid != GetCurrentProcessId()
+                            || GetWindow(h, GW_OWNER) != host || GetAncestor(h, GA_ROOT) != h || IsWindowEnabled(h)) return false;
+                        const auto tag = GetWindowLongPtrW(h, GWLP_USERDATA);
+                        return (tag == Tag(false) || tag == Tag(true))
+                            && (GetWindowLongPtrW(h, GWL_EXSTYLE) & Style) == Style
+                            && (GetWindowLongPtrW(h, GWL_STYLE) & (WS_POPUP | WS_DISABLED)) == (WS_POPUP | WS_DISABLED);
+                    }
+
+                    static BOOL CALLBACK Find(HWND h, LPARAM data)
+                    {
+                        auto& layer = *(OutlineLayer*) data;
+                        if(GetWindow(h, GW_OWNER) == layer.owner && GetWindowLongPtrW(h, GWLP_USERDATA) == Tag(layer.isEllipse))
+                            layer.window = h;
+                        return TRUE;
+                    }
+
+                    bool Clear()
+                    {
+                        // 최소화 중 숨겨진 창도 복원 시 다시 나타나지 않게 제거한다.
+                        if(!window) return true;
+                        if(!DestroyWindow(window))
+                        {
+                            if(IsWindow(window)) ShowWindow(window, SW_HIDE);
+                            return false;
+                        }
+                        window = nullptr;
+                        auto flush = ProgramProc<HRESULT (WINAPI*)()>("DwmFlush", L"dwmapi.dll");
+                        if(flush) flush();
+                        return true;
+                    }
+
+                    //bx261223 소유 관계만으로는 두 창 사이에 다른 앱이 끼는 것을 막지 못한다.
+                    // 바로 아래 창의 직전 위치만 사용한다. 위쪽 창이 최상위 그룹이면
+                    // 그 HWND를 기준으로 삽입하지 않고 일반 창 그룹의 선두까지만 옮긴다.
+                    bool Place(HWND below) const
+                    {
+                        if(!window) return true;
+                        const auto band = [](HWND h) {return GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST;};
+                        if(band(window) != band(owner)) return false;
+                        const HWND previous = GetWindow(below, GW_HWNDPREV);
+                        const bool adjacent = previous == window;
+                        if(adjacent && IsWindowVisible(window)) return true;
+                        const HWND after = (previous && band(previous) == band(owner)) ? previous : HWND_TOP;
+                        UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
+                        if(adjacent) flags |= SWP_NOZORDER;
+                        return SetWindowPos(window, adjacent ? HWND_TOP : after, 0, 0, 0, 0, flags) != FALSE
+                            && IsWindowVisible(window) && band(window) == band(owner) && GetWindow(below, GW_HWNDPREV) == window;
+                    }
+
+                    static BOOL CALLBACK FindPair(HWND h, LPARAM data)
+                    {
+                        auto layers = (OutlineLayer*) data;
+                        if(GetWindow(h, GW_OWNER) != layers[0].owner) return TRUE;
+                        const auto tag = GetWindowLongPtrW(h, GWLP_USERDATA);
+                        if(tag == Tag(false)) layers[0].window = h;
+                        else if(tag == Tag(true)) layers[1].window = h;
+                        return TRUE;
+                    }
+
+                    static bool Sync(HWND host)
+                    {
+                        OutlineLayer layers[] = {{host, nullptr, false}, {host, nullptr, true}};
+                        if(!EnumThreadWindows(GetCurrentThreadId(), FindPair, (LPARAM) layers)) return false;
+                        auto& boxes = layers[0];
+                        auto& ring = layers[1];
+                        if(!boxes.window && !ring.window) return true;
+                        // 아래부터 창틀 → 사각형 → 클릭 고리 순으로 맞춘다. 창틀 자체는 이동하지 않는다.
+                        if(IsWindowVisible(host) && !IsIconic(host) && boxes.Place(host)
+                            && ring.Place(boxes.window ? boxes.window : host)
+                            && (!boxes.window || GetWindow(host, GW_HWNDPREV) == boxes.window)) return true;
+                        // 순서를 검증할 수 없으면 다른 앱 위에 표시만 남기지 않는다.
+                        ring.Clear();
+                        boxes.Clear();
+                        return false;
+                    }
+
+                    static void Paint(uint32* pixels, const RECT& area, const rect128& r, uint32 argb, sint32 width, bool ellipse)
+                    {
+                        const uint32 alpha = argb >> 24;
+                        if(!alpha || r.l >= r.r || r.t >= r.b) return;
+                        const auto premultiply = [argb](uint32 a)
+                        {
+                            const auto channel = [a](uint32 c) {return ((c & 255) * a + 127) / 255;};
+                            return (a << 24) | (channel(argb >> 16) << 16) | (channel(argb >> 8) << 8) | channel(argb);
+                        };
+                        if(ellipse)
+                        {
+                            // 타원의 중심은 원본 영역을 기준으로 유지하고 잘린 부분만 계산한다.
+                            RECT clip;
+                            const RECT box = {r.l, r.t, r.r, r.b};
+                            if(!IntersectRect(&clip, &area, &box)) return;
+                            const double rx = (double(r.r) - r.l) * 0.5, ry = (double(r.b) - r.t) * 0.5;
+                            const double cx = r.l + rx, cy = r.t + ry;
+                            const double ix = rx - width, iy = ry - width;
+                            const double ox2 = 1 / (rx * rx), oy2 = 1 / (ry * ry);
+                            const bool hollow = ix > 0 && iy > 0;
+                            const double ix2 = hollow ? 1 / (ix * ix) : 0, iy2 = hollow ? 1 / (iy * iy) : 0;
+                            for(auto y = clip.top; y < clip.bottom; ++y)
+                            {
+                                auto row = pixels + (y - area.top) * (area.right - area.left);
+                                for(auto x = clip.left; x < clip.right; ++x)
+                                {
+                                    // 한 픽셀 안의 4×4 표본으로 외곽과 안쪽의 경계를 부드럽게 한다.
+                                    uint32 hits = 0;
+                                    for(int sy = 0; sy < 4; ++sy)
+                                    {
+                                        const double dy = (y - cy) + (sy + 0.5) * 0.25;
+                                        for(int sx = 0; sx < 4; ++sx)
+                                        {
+                                            const double dx = (x - cx) + (sx + 0.5) * 0.25;
+                                            if(dx * dx * ox2 + dy * dy * oy2 <= 1 &&
+                                                (!hollow || dx * dx * ix2 + dy * dy * iy2 >= 1)) ++hits;
+                                        }
+                                    }
+                                    const uint32 a = (alpha * hits + 8) / 16;
+                                    if(a) row[x - area.left] = premultiply(a);
+                                }
+                            }
+                            return;
+                        }
+                        const uint32 color = premultiply(alpha);
+                        // 각 변을 따로 잘라야 일부가 창 밖에 있어도 경계에 가짜 선이 그려지지 않는다.
+                        const auto band = [&](sint64 l, sint64 t, sint64 right, sint64 bottom)
+                        {
+                            if(l < area.left) l = area.left;
+                            if(t < area.top) t = area.top;
+                            if(right > area.right) right = area.right;
+                            if(bottom > area.bottom) bottom = area.bottom;
+                            if(l >= right || t >= bottom) return;
+                            for(auto y = t; y < bottom; ++y)
+                            {
+                                auto line = pixels + (y - area.top) * (area.right - area.left) + (l - area.left);
+                                std::fill_n(line, right - l, color);
+                            }
+                        };
+                        const sint64 dx = (std::min)(sint64(width), sint64(r.r) - r.l);
+                        const sint64 dy = (std::min)(sint64(width), sint64(r.b) - r.t);
+                        band(r.l, r.t, r.r, r.t + dy);
+                        band(r.l, r.b - dy, r.r, r.b);
+                        band(r.l, r.t + dy, r.l + dx, r.b - dy);
+                        band(r.r - dx, r.t + dy, r.r, r.b - dy);
+                    }
+
+                    bool Draw(const RECT& bounds, const rect128* rects, const uint32* colors, sint32 count, sint32 thickness, bool ellipse)
+                    {
+                        const RECT client = {0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top};
+                        RECT area = {};
+                        for(sint32 i = 0; i < count; ++i)
+                        {
+                            const auto& r = rects[i];
+                            const RECT box = {r.l, r.t, r.r, r.b};
+                            RECT visible;
+                            if((colors[i] >> 24) && IntersectRect(&visible, &box, &client))
+                                UnionRect(&area, &area, &visible);
+                        }
+                        if(IsRectEmpty(&area)) return Clear();
+                        SIZE size = {area.right - area.left, area.bottom - area.top};
+                        if(size.cx > 16384 || size.cy > 16384 || size.cx * size.cy > 25000000) return false;
+                        const bool creating = !window;
+                        if(creating)
+                        {
+                            window = CreateWindowExW(Style, L"STATIC", L"", WS_POPUP | WS_DISABLED,
+                                0, 0, 0, 0, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+                            if(!window) return false;
+                            SetWindowLongPtrW(window, GWLP_USERDATA, Tag(isEllipse));
+                            if(GetWindowLongPtrW(window, GWLP_USERDATA) != Tag(isEllipse)) return false;
+                        }
+                        BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), size.cx, -size.cy, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {}};
+                        HDC dc = CreateCompatibleDC(nullptr);
+                        if(!dc) return false;
+                        void* bits = nullptr;
+                        HBITMAP dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+                        HGDIOBJ old = (dib && bits) ? SelectObject(dc, dib) : nullptr;
+                        bool ok = false;
+                        if(old && old != HGDI_ERROR)
+                        {
+                            std::memset(bits, 0, sizeof(uint32) * size.cx * size.cy);
+                            for(sint32 i = 0; i < count; ++i)
+                                Paint((uint32*) bits, area, rects[i], colors[i], thickness, ellipse);
+                            POINT dst = {bounds.left + area.left, bounds.top + area.top}, src = {};
+                            BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+                            ok = UpdateLayeredWindow(window, nullptr, &dst, &size, dc, &src, 0, &blend, ULW_ALPHA) != FALSE;
+                            SelectObject(dc, old);
+                        }
+                        if(dib) DeleteObject(dib);
+                        DeleteDC(dc);
+                        if(ok && !Sync(owner))
+                        {
+                            // 열거 도중 실패해 창이 남았으면 호출부의 Clear에서 정리한다.
+                            if(!IsWindow(window)) window = nullptr;
+                            return false;
+                        }
+                        if(ok && creating && SupportsExclusion() && SetWindowDisplayAffinity(window, Exclude) && !Excluded(window))
+                            SetWindowDisplayAffinity(window, WDA_NONE);
+                        return ok && IsWindowVisible(window);
+                    }
+                };
+
+                struct ProgramWindow
+                {
+                    HWND root;
+                    DWORD pid, tid;
+                    HANDLE process;
+                    RECT box;
+                    sint32 masked;
+                    bool armed;
+                    HWND overlay;
+                    DWORD overlayTid;
+                    RECT overlayBox;
+                    ~ProgramWindow() {if(process) CloseHandle(process);}
+
+                    //bx261222 기준 창은 고정하고, 마지막으로 확인한 입력 창과 좌표계만 교체한다.
+                    bool followOwner = false, openedZoomed = false;
+                    HWND surface = nullptr;
+                    DWORD surfaceTid = 0;
+                    RECT client = {};
+
+                    //bx261222 열 때 선택한 HWND와 실행 파일을 보관한다. 소유 팝업이 닫혀도 기준 창을 계속 확인한다.
+                    HWND selection = nullptr;
+                    String imagePath = String();
+
+                    bool VerifyImage(HWND selected, chars identity)
+                    {
+                        wchar_t path[MAX_PATH];
+                        const DWORD size = process ? GetProcessImageFileNameW(process, path, MAX_PATH) : 0;
+                        if(!size || size >= MAX_PATH) return false;
+                        imagePath = String::FromWChars(path, size);
+                        imagePath.Replace("\\", "/");
+                        selection = selected;
+                        return imagePath == identity;
+                    }
+
+                    bool InProcess(HWND h) const
+                    {
+                        DWORD id = 0;
+                        return h && GetWindowThreadProcessId(h, &id) && id == pid
+                            && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+                    }
+
+                    // 팝업 전환, 가림, 최소화, 응답 지연은 기준 창의 소멸로 보지 않는다.
+                    bool RootClosed() const
+                    {
+                        if(process && WaitForSingleObject(process, 0) == WAIT_OBJECT_0) return true;
+                        if(!root || !pid || !tid) return false;
+                        DWORD id = 0;
+                        const DWORD thread = GetWindowThreadProcessId(root, &id);
+                        if(thread && id) return thread != tid || id != pid;
+                        return !IsWindow(root);
+                    }
+
+                    // 최소화는 추적 중인 기준 창 자체에서만 확인한다. 창 위치나 가림 상태로 추정하지 않는다.
+                    bool RootMinimized() const
+                    {
+                        DWORD id = 0;
+                        return root && process && pid && tid && IsIconic(root) && IsWindowVisible(root)
+                            && GetAncestor(root, GA_ROOT) == root && GetWindowThreadProcessId(root, &id) == tid
+                            && id == pid && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+                    }
+
+                    //bx261223 처음 연 기준 창에서만 새로 발생한 최대화와 사용자 정의 전체 화면을 판정한다.
+                    bool RootMaximized() const
+                    {
+                        if(!root || !process || !pid || !tid || surface != root || !InProcess(root)
+                            || GetWindowThreadProcessId(root, nullptr) != tid || GetAncestor(root, GA_ROOT) != root
+                            || GetWindow(root, GW_OWNER) || !IsWindowVisible(root) || IsIconic(root)
+                            || !IsWindowEnabled(root)) return false;
+                        if(!openedZoomed && IsZoomed(root)) return true;
+
+                        // 테두리 없는 창은 IsZoomed가 그대로일 수 있다. 위치 이동이나 작은 크기 변화는 제외한다.
+                        RECT now;
+                        if(!ProgramRect(root, now)) return false;
+                        const sint64 width = sint64(now.right) - now.left, height = sint64(now.bottom) - now.top;
+                        const sint64 oldWidth = box.right - box.left, oldHeight = box.bottom - box.top;
+                        if(width <= 0 || height <= 0 || width > 65536 || height > 65536
+                            || width * height <= oldWidth * oldHeight) return false;
+                        MONITORINFO mon = {};
+                        mon.cbSize = sizeof(mon);
+                        if(GetMonitorInfoW(MonitorFromRect(&now, MONITOR_DEFAULTTONULL), &mon))
+                        {
+                            const auto fills = [&](const RECT& area) {
+                                return now.left <= area.left + 2 && now.top <= area.top + 2
+                                    && now.right >= area.right - 2 && now.bottom >= area.bottom - 2;
+                            };
+                            if(fills(mon.rcMonitor) || fills(mon.rcWork)) return true;
+                        }
+                        // 본창의 실제 크기가 덮개 창보다 커진 경우에만 확대 동작으로 판단한다.
+                        return overlay && width >= oldWidth && height >= oldHeight &&
+                            ((width >= oldWidth + 32 && width > overlayBox.right - overlayBox.left)
+                            || (height >= oldHeight + 32 && height > overlayBox.bottom - overlayBox.top));
+                    }
+
+                    bool Related(HWND h, sint32* depth = nullptr) const
+                    {
+                        for(int i = 0; i < 32 && InProcess(h); ++i)
+                        {
+                            if(h == root)
+                            {
+                                if(depth) *depth = i;
+                                return true;
+                            }
+                            h = GetWindow(h, GW_OWNER);
+                        }
+                        return false;
+                    }
+
+                    HWND Front() const
+                    {
+                        if(!followOwner) return IsWindowEnabled(root) ? root : nullptr;
+                        // 모달 창은 부모를 비활성화한다. 제목이나 같은 PID만으로 다른 창을 선택하지 않는다.
+                        HWND front = IsWindowEnabled(root) ? root : nullptr;
+                        int count = 0;
+                        for(HWND h = root; (h = GetWindow(h, GW_HWNDPREV)) != nullptr;)
+                        {
+                            if(++count > 1024) return nullptr;
+                            if(!IsWindowVisible(h) || IsIconic(h) || !IsWindowEnabled(h) || !Related(h)) continue;
+                            if(GetWindowLongPtrW(h, GWL_EXSTYLE) & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) continue;
+                            front = h;
+                        }
+                        return front;
+                    }
+
+                    bool Select()
+                    {
+                        armed = false;
+                        surface = Front();
+                        if(!surface || IsHungAppWindow(surface) || !ProgramRect(surface, client)) return false;
+                        const auto w = client.right - client.left, h = client.bottom - client.top;
+                        if(w <= 0 || h <= 0 || w > 16384 || h > 16384 || w*h > 25000000) return false;
+                        if(surface != root)
+                        {
+                            MONITORINFO mon = {};
+                            mon.cbSize = sizeof(mon);
+                            RECT visible;
+                            if(!GetMonitorInfoW(MonitorFromRect(&client, MONITOR_DEFAULTTONULL), &mon)
+                                || !IntersectRect(&visible, &client, &mon.rcMonitor) || !EqualRect(&client, &visible)) return false;
+                        }
+                        surfaceTid = GetWindowThreadProcessId(surface, nullptr);
+                        return surfaceTid && (surface != root || EqualRect(&box, &client));
+                    }
+
+                    bool Owns(HWND h) const
+                    {
+                        return InProcess(h) && GetAncestor(h, GA_ROOT) == surface && IsWindowVisible(h) && IsWindowEnabled(h);
+                    }
+
+                    // 투명 창의 픽셀 알파는 GetWindowRgn에 반영되지 않는다.
+                    // 9개 표본과 실제 입력 좌표에서 모두 대상 창이 직접 입력을 받아야 한다.
+                    bool PassesThrough(chars* reason = nullptr) const
+                    {
+                        const LONG dx = (client.right - client.left) / 6, dy = (client.bottom - client.top) / 6;
+                        const LONG l = client.left + dx, r = client.right - dx - 1;
+                        const LONG t = client.top + dy, b = client.bottom - dy - 1;
+                        const LONG x = l + (r-l)/2, y = t + (b-t)/2;
+                        const POINT points[] = {{l, t}, {x, t}, {r, t}, {l, y}, {x, y}, {r, y}, {l, b}, {x, b}, {r, b}};
+                        int hits = 0;
+                        for(const auto& p : points)
+                        {
+                            HWND hit = WindowFromPoint(p);
+                            HWND top = hit ? GetAncestor(hit, GA_ROOT) : nullptr;
+                            if(top == surface) continue;
+                            if(!top || top != overlay)
+                            {
+                                if(reason) *reason = top ? "covered" : "visibility";
+                                return false;
+                            }
+                            ++hits;
+                        }
+                        if(hits == 0) return true;
+                        if(reason)
+                        {
+                            static const chars counts[] = {
+                                "overlay:1/9", "overlay:2/9", "overlay:3/9", "overlay:4/9", "overlay:5/9",
+                                "overlay:6/9", "overlay:7/9", "overlay:8/9", "overlay:9/9"};
+                            *reason = counts[hits - 1];
+                        }
+                        return false;
+                    }
+
+                    // 레이어드 팝업의 투명 모서리 뒤에도 선택한 앱만 있어야 한다.
+                    bool CanComposite(chars* reason) const
+                    {
+                        const auto fail = [&]() {if(reason) *reason = "covered"; return false;};
+                        if(surface == root || client.left < box.left || client.top < box.top
+                            || client.right > box.right || client.bottom > box.bottom
+                            || (GetWindowLongPtrW(root, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TRANSPARENT))) return fail();
+                        HRGN shape = CreateRectRgn(0, 0, 0, 0);
+                        if(!shape) return fail();
+                        const bool shaped = GetWindowRgn(root, shape) != ERROR;
+                        DeleteObject(shape);
+                        if(shaped) return fail();
+                        HWND h = surface;
+                        for(int count = 0; count < 1024; ++count)
+                        {
+                            h = GetWindow(h, GW_HWNDNEXT);
+                            if(h == root) return PassesThrough(reason);
+                            if(!h) return fail();
+                            if(!IsWindowVisible(h) || IsIconic(h)) continue;
+                            RECT outer, overlap;
+                            if(!GetWindowRect(h, &outer)) return fail();
+                            if(!IntersectRect(&overlap, &client, &outer)) continue;
+                            DWORD affinity = 0;
+                            if(!Related(h) || (GetWindowDisplayAffinity(h, &affinity) && affinity != WDA_NONE)) return fail();
+                        }
+                        return fail();
+                    }
+
+                    enum class Stage {Capture, BeforeDown, AfterDown};
+                    bool Check(bool visible, chars* reason = nullptr, Stage stage = Stage::Capture) const
+                    {
+                        const auto fail = [reason](chars code) {if(reason) *reason = code; return false;};
+                        DWORD affinity = 0;
+                        RECT now;
+                        if(!InProcess(root) || GetAncestor(root, GA_ROOT) != root || !IsWindowVisible(root)
+                            || (!followOwner && !IsWindowEnabled(root)) || GetWindowThreadProcessId(root, nullptr) != tid || IsIconic(root) || IsHungAppWindow(root)
+                            || !ProgramRect(root, now) || !EqualRect(&box, &now)) return fail("target");
+                        if(GetWindowDisplayAffinity(root, &affinity) && affinity != WDA_NONE) return fail("protected");
+                        if(overlay)
+                        {
+                            DWORD owner = 0;
+                            if(!overlayTid || GetWindowThreadProcessId(overlay, &owner) != overlayTid
+                                || owner != GetCurrentProcessId() || GetAncestor(overlay, GA_ROOT) != overlay
+                                || !IsWindowVisible(overlay) || IsIconic(overlay) || !IsWindowEnabled(overlay)
+                                || !(GetWindowLongPtrW(overlay, GWL_EXSTYLE) & WS_EX_LAYERED)
+                                || !ProgramRect(overlay, now) || !EqualRect(&overlayBox, &now)) return fail("target");
+                            if(visible && (box.left < now.left || box.top < now.top
+                                || box.right > now.right || box.bottom > now.bottom)) return fail("target");
+                        }
+                        if(!visible) return true;
+                        if(Utility_IsProgramBreak()) return fail("stopped");
+                        if(!surface || Front() != surface || !Owns(surface) || !Related(surface)
+                            || GetWindowThreadProcessId(surface, nullptr) != surfaceTid || IsHungAppWindow(surface)
+                            || !ProgramRect(surface, now) || !EqualRect(&client, &now)) return fail("switch");
+                        if(overlay && (client.left < overlayBox.left || client.top < overlayBox.top ||
+                            client.right > overlayBox.right || client.bottom > overlayBox.bottom)) return fail("target");
+                        if(surface != root && GetWindowDisplayAffinity(surface, &affinity) && affinity != WDA_NONE)
+                            return fail("protected");
+                        // 활성 팝업의 위쪽부터 가림 검사를 수행한다. 비활성 본창에는 입력하지 않는다.
+                        using DwmQuery = HRESULT (WINAPI*)(HWND, DWORD, PVOID, DWORD);
+                        auto query = ProgramProc<DwmQuery>("DwmGetWindowAttribute", L"dwmapi.dll");
+                        DWORD cloaked = 0;
+                        if(query && SUCCEEDED(query(root, 14, &cloaked, sizeof(cloaked))) && cloaked) return fail("hidden"); // DWMWA_CLOAKED
+                        if(surface != root && query && SUCCEEDED(query(surface, 14, &cloaked, sizeof(cloaked))) && cloaked)
+                            return fail("hidden");
+                        int count = 0;
+                        bool layerAbove = !overlay;
+                        for(HWND h = surface; (h = GetWindow(h, GW_HWNDPREV)) != nullptr;)
+                        {
+                            RECT outer, overlap;
+                            if(++count > 1024) return fail("visibility");
+                            if(!IsWindowVisible(h) || IsIconic(h)) continue;
+                            if(!GetWindowRect(h, &outer)) return fail("visibility");
+                            if(!IntersectRect(&overlap, &client, &outer)) continue;
+                            if(query && SUCCEEDED(query(h, 14, &cloaked, sizeof(cloaked))) && cloaked) continue;
+                            if(h == overlay)
+                            {
+                                layerAbove = true;
+                                if(!PassesThrough(reason)) return false;
+                                continue;
+                            }
+                            // 입력은 투명 레이어를 통과한다. 캡처는 해당 레이어가 실제로 제외될 때만 허용한다.
+                            if(OutlineLayer::Matches(h, overlay, overlayTid))
+                            {
+                                if(stage == Stage::Capture && !OutlineLayer::Excluded(h)) return fail("covered");
+                                continue;
+                            }
+                            OffsetRect(&overlap, -outer.left, -outer.top);
+                            HRGN region = CreateRectRgn(0, 0, 0, 0);
+                            if(!region) return fail("visibility");
+                            bool covered = GetWindowRgn(h, region) == ERROR || RectInRegion(region, &overlap);
+                            DeleteObject(region);
+                            if(covered) return fail("covered");
+                        }
+                        //bx261223 대상이 덮개보다 앞에 있어도 실제로 가려지지 않고 입력을 직접 받으면 허용한다.
+                        if(!layerAbove && stage != Stage::AfterDown && !PassesThrough(reason)) return false;
+                        return true;
+                    }
+                };
+            }
+            #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+            namespace
+            {
+                // Resolve once from the host activity. A native worker's FindClass cannot see app classes.
+                struct ProgramClass
+                {
+                    JavaVM* vm = nullptr;
+                    jclass type = nullptr;
+
+                    ProgramClass()
+                    {
+                        JNIEnv* env = GetAndroidJNIEnv();
+                        if(!env || env->GetJavaVM(&vm) != JNI_OK) return;
+                        jobject activity = GetAndroidApplicationActivity();
+                        if(activity && env->PushLocalFrame(8) == JNI_OK)
+                        {
+                            auto owner = env->GetObjectClass(activity);
+                            auto get = owner ? env->GetMethodID(owner, "getClassLoader", "()Ljava/lang/ClassLoader;") : nullptr;
+                            auto loader = get ? env->CallObjectMethod(activity, get) : nullptr;
+                            auto cls = !env->ExceptionCheck() && loader ? env->GetObjectClass(loader) : nullptr;
+                            auto load = cls ? env->GetMethodID(cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : nullptr;
+                            auto name = load ? env->NewStringUTF("org.boss2d.platform.WindowAccess") : nullptr;
+                            auto local = name ? (jclass) env->CallObjectMethod(loader, load, name) : nullptr;
+                            auto init = !env->ExceptionCheck() && local ? env->GetStaticMethodID(local, "initialize", "(Landroid/app/Activity;)V") : nullptr;
+                            if(init) env->CallStaticVoidMethod(local, init, activity);
+                            if(!env->ExceptionCheck() && init) type = (jclass) env->NewGlobalRef(local);
+                            env->PopLocalFrame(nullptr);
+                        }
+                        if(activity) env->DeleteGlobalRef(activity);
+                        if(env->ExceptionCheck()) env->ExceptionClear();
+                    }
+                };
+
+                struct ProgramCall
+                {
+                    JNIEnv* env = nullptr;
+                    jclass type = nullptr;
+                    jmethodID method = nullptr;
+                    JavaVM* joined = nullptr;
+                    bool frame = false;
+
+                    // Android NDK and the desktop JDK use different environment pointer types.
+                    template<typename T>
+                    void Attach(JavaVM* vm, jint (JNICALL *attach)(JavaVM*, T*, void*))
+                    {
+                        T local = nullptr;
+                        if(attach(vm, &local, nullptr) == JNI_OK) {env = (JNIEnv*) local; joined = vm;}
+                    }
+                    ProgramCall(chars name, chars signature)
+                    {
+                        static const ProgramClass bridge;
+                        if(!bridge.type) return;
+                        type = bridge.type;
+                        if(bridge.vm->GetEnv((void**) &env, JNI_VERSION_1_6) == JNI_EDETACHED)
+                            Attach(bridge.vm, bridge.vm->functions->AttachCurrentThread);
+                        if(!env || env->PushLocalFrame(8) != JNI_OK) return;
+                        frame = true;
+                        method = env->GetStaticMethodID(type, name, signature);
+                    }
+                    ~ProgramCall()
+                    {
+                        if(env && env->ExceptionCheck()) env->ExceptionClear();
+                        if(frame) env->PopLocalFrame(nullptr);
+                        if(joined) joined->DetachCurrentThread();
+                    }
+                    bool Ok() const {return method && !env->ExceptionCheck();}
+                    jbyteArray Bytes(chars text) const
+                    {
+                        if(!Ok() || !text || std::strlen(text) > 16384) return nullptr;
+                        const jsize n = (jsize) std::strlen(text);
+                        auto data = env->NewByteArray(n);
+                        if(data && n) env->SetByteArrayRegion(data, 0, n, (const jbyte*) text);
+                        return data;
+                    }
+                    String Text(jobject value) const
+                    {
+                        auto data = (jbyteArray) value;
+                        if(!Ok() || !data) return String();
+                        const jsize n = env->GetArrayLength(data);
+                        if(n <= 0 || n > 1024 * 1024) return String();
+                        auto p = env->GetByteArrayElements(data, nullptr);
+                        if(!p) return String();
+                        String result((chars) p, n);
+                        env->ReleaseByteArrayElements(data, p, JNI_ABORT);
+                        return result;
+                    }
+                };
+            }
+            #endif
+
             sint32 Utility_EnumPrograms(Context& programs, bool visible_only)
             {
-                #if BOSS_WINDOWS & !BOSS_WINDOWS_MINGW
+                #if BOSS_WINDOWS && (!BOSS_WINDOWS_MINGW || BOSS_X64)
                     struct Payload
                     {
                         Context* mPrograms;
@@ -707,8 +1340,8 @@ namespace BOSS
                         if(!CurPayload.mVisibleOnly || IsWindowVisible(hwnd))
                         {
                             Context& Programs = *CurPayload.mPrograms;
-                            IsWindowVisible(hwnd);
                             auto& NewProgram = Programs.AtAdding();
+                            NewProgram.At("windowhandle").Set(String::FromInteger((sint64) (ublock) hwnd));
                             // 윈도우타이틀
                             wchar_t WindowTextW[MAX_PATH];
                             const sint32 WindowTextLength = GetWindowTextW(hwnd, WindowTextW, MAX_PATH);
@@ -725,21 +1358,593 @@ namespace BOSS
                             DWORD ProcessID = 0;
                             GetWindowThreadProcessId(hwnd, &ProcessID); 
                             NewProgram.At("processid").Set(String::FromInteger((sint64) ProcessID));
+                            const HWND Owner = GetWindow(hwnd, GW_OWNER);
+                            NewProgram.At("owned").Set(Owner ? "1" : "0");
+                            DWORD OwnerPID = 0;
+                            if(Owner && Owner != hwnd && ProcessID && IsWindowVisible(Owner) && !IsIconic(Owner)
+                                && GetWindowThreadProcessId(Owner, &OwnerPID) && OwnerPID == ProcessID)
+                                NewProgram.At("ownerhandle").Set(String::FromInteger((sint64) (ublock) Owner));
                             // 파일패스
-                            wchar_t FilePathW[MAX_PATH];
+                            wchar_t FilePathW[MAX_PATH] = {};
                             HANDLE ProcHandle = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, ProcessID);
-                            DWORD FilePathSize = GetProcessImageFileNameW(ProcHandle, FilePathW, MAX_PATH);
-                            CloseHandle(ProcHandle);
+                            DWORD FilePathSize = ProcHandle ? GetProcessImageFileNameW(ProcHandle, FilePathW, MAX_PATH) : 0;
+                            if(ProcHandle) CloseHandle(ProcHandle);
                             String FilePath = String::FromWChars(FilePathW, FilePathSize);
                             FilePath.Replace("\\", "/");
                             NewProgram.At("filepath").Set(FilePath);
                         }
                         return true;
                     };
-                    EnumWindows((WNDENUMPROC) EnumWindowsProc, (LPARAM) &OnePayload);
+                    EnumWindows(EnumWindowsProc, (LPARAM) &OnePayload);
+                    return programs.LengthOfIndexable();
+                #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+                    ProgramCall j("targetName", "()[B");
+                    const String Name = j.Ok() ? j.Text(j.env->CallStaticObjectMethod(j.type, j.method)) : String();
+                    if(!Name.Length()) return 0;
+                    auto& Entry = programs.AtAdding();
+                    Entry.At("windowtext").Set(Name);
+                    Entry.At("filepath").Set(Name);
+                    Entry.At("windowhandle").Set("1");
                     return programs.LengthOfIndexable();
                 #else
                     return 0;
+                #endif
+            }
+
+            void RaiseWindowNoActivate(sint64 hwnd)
+            {
+                #if BOSS_WINDOWS
+                    const HWND host = (HWND) (ublock) hwnd;
+                    DWORD pid = 0;
+                    if(host && GetWindowThreadProcessId(host, &pid) == GetCurrentThreadId() && pid == GetCurrentProcessId()
+                        && GetAncestor(host, GA_ROOT) == host && IsWindowVisible(host) && !IsIconic(host))
+                        SetWindowPos(host, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                #else
+                    (void) hwnd;
+                #endif
+            }
+
+            bool Utility_SyncWindowOutlines(sint64 host)
+            {
+                #if BOSS_WINDOWS
+                    const HWND frame = (HWND) (ublock) host;
+                    DWORD pid = 0;
+                    return frame && GetWindowThreadProcessId(frame, &pid) == GetCurrentThreadId()
+                        && pid == GetCurrentProcessId() && GetAncestor(frame, GA_ROOT) == frame
+                        && OutlineLayer::Sync(frame);
+                #else
+                    (void) host;
+                    return false;
+                #endif
+            }
+
+            bool Utility_UpdateProgramFrameOrder(sint64 host, sint64 targetPid, bool raise, bool& attempted, sint64 target)
+            {
+                attempted = false;
+                #if BOSS_WINDOWS
+                    // 위젯이 본창 또는 소유 팝업의 순서 역전을 확인한 경우만 한 번 올린다.
+                    // 활성 창이 타사 앱으로 바뀌었거나 같은 앱의 무관한 창이면 개입하지 않는다.
+                    const HWND frame = (HWND) (ublock) host;
+                    DWORD pid = 0;
+                    if(!raise || targetPid <= 0 || targetPid > 0xFFFFFFFFLL || !frame
+                        || GetWindowThreadProcessId(frame, &pid) != GetCurrentThreadId()
+                        || pid != GetCurrentProcessId() || GetAncestor(frame, GA_ROOT) != frame
+                        || !IsWindowVisible(frame) || IsIconic(frame)) return false;
+                    const HWND root = (HWND) (ublock) target;
+                    const HWND front = GetForegroundWindow();
+                    if(!front) return false;
+                    if(front != frame)
+                    {
+                        HWND h = front;
+                        for(int i = 0; ; ++i)
+                        {
+                            DWORD current = 0;
+                            if(!h || i >= 32 || !GetWindowThreadProcessId(h, &current) || current != targetPid) return false;
+                            if(!root || h == root) break;
+                            h = GetWindow(h, GW_OWNER);
+                        }
+                    }
+                    if(front != GetForegroundWindow()) return false;
+                    attempted = true;
+                    // 일반 창 그룹 내부에서만 이동한다. 실패해도 최상위 고정으로 우회하지 않는다.
+                    return SetWindowPos(frame, HWND_TOP, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
+                #else
+                    (void) host; (void) targetPid; (void) raise; (void) target;
+                    return false;
+                #endif
+            }
+
+            bool Utility_PrepareProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 host, bool restore, bool* minimized, bool* above, ublock window)
+            {
+                if(minimized) *minimized = false;
+                if(above) *above = false;
+                #if BOSS_WINDOWS
+                    HWND h = (HWND) (ublock) hwnd, layer = (HWND) (ublock) host;
+                    DWORD owner = 0;
+                    if(!h || !identity || !*identity || pid <= 0 || pid == GetCurrentProcessId()
+                        || h == GetDesktopWindow() || h == GetShellWindow() || h == HWND_BROADCAST) return false;
+                    if(host && (!layer || !GetWindowThreadProcessId(layer, &owner) || owner != GetCurrentProcessId()
+                        || GetAncestor(layer, GA_ROOT) != layer || !IsWindowVisible(layer) || IsIconic(layer))) return false;
+
+                    // 재생 전에는 아직 접근 핸들이 없다. 첫 복원 전에 같은 실행 파일의 실제 창인지 검증한다.
+                    ProgramWindow probe = {};
+                    auto w = (ProgramWindow*) window;
+                    if(!w)
+                    {
+                        w = &probe;
+                        w->root = h;
+                        w->tid = GetWindowThreadProcessId(h, &w->pid);
+                        if(!w->tid || w->pid != pid) return false;
+                        w->process = OpenProcess(PROCESS_QUERY_INFORMATION | SYNCHRONIZE, FALSE, w->pid);
+                        if(!w->VerifyImage(h, identity)) return false;
+                    }
+                    else if(w->selection != h || w->pid != pid || !(w->imagePath == identity)) return false;
+                    if(!w->InProcess(w->root) || GetWindowThreadProcessId(w->root, nullptr) != w->tid
+                        || GetAncestor(w->root, GA_ROOT) != w->root || !IsWindowVisible(w->root)) return false;
+                    if(w->RootMinimized())
+                    {
+                        if(minimized) *minimized = true;
+                        if(!restore) return true;
+                        WINDOWPLACEMENT place = {};
+                        place.length = sizeof(place);
+                        const int command = GetWindowPlacement(w->root, &place) && (place.flags & WPF_RESTORETOMAXIMIZED)
+                            ? SW_SHOWMAXIMIZED : SW_RESTORE;
+                        return !Utility_IsProgramBreak() && w->RootMinimized() && ShowWindowAsync(w->root, command) != FALSE;
+                    }
+                    if(!layer || !above) return true;
+                    // 포커스와 실제 창 순서는 다를 수 있다. 관계없는 창과 클릭을 받지 않는 보조 창은 건너뛴다.
+                    using DwmQuery = HRESULT (WINAPI*)(HWND, DWORD, PVOID, DWORD);
+                    auto query = ProgramProc<DwmQuery>("DwmGetWindowAttribute", L"dwmapi.dll");
+                    int count = 0;
+                    for(HWND top = layer; (top = GetWindow(top, GW_HWNDPREV)) != nullptr;)
+                    {
+                        if(++count > 1024) return false;
+                        if(!IsWindowVisible(top) || IsIconic(top)) continue;
+                        if(top != w->root && (!IsWindowEnabled(top) || !w->Related(top)
+                            || (GetWindowLongPtrW(top, GWL_EXSTYLE) & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)))) continue;
+                        DWORD cloaked = 0;
+                        if(query && SUCCEEDED(query(top, 14, &cloaked, sizeof(cloaked))) && cloaked) continue;
+                        *above = true;
+                        break;
+                    }
+                    return true;
+                #else
+                    (void) hwnd; (void) pid; (void) identity; (void) host; (void) restore; (void) window;
+                    return false;
+                #endif
+            }
+
+            ublock Utility_OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner)
+            {
+                #if BOSS_WINDOWS
+                    ProgramDpi dpi;
+                    HWND h = (HWND) (ublock) hwnd;
+                    DWORD owner = 0, tid = GetWindowThreadProcessId(h, &owner);
+                    if(!dpi.old || !tid || pid != owner || owner == GetCurrentProcessId() || !identity || !*identity
+                        || h == GetDesktopWindow() || h == GetShellWindow() || h == HWND_BROADCAST) return 0;
+                    // 목록에서 먼저 팝업을 선택해도 닫힌 뒤 같은 소유 창으로 돌아갈 수 있게 한다.
+                    if(followOwner)
+                    {
+                        for(int depth = 0; depth < 32; ++depth)
+                        {
+                            HWND parent = GetWindow(h, GW_OWNER);
+                            DWORD parentPid = 0;
+                            if(!parent || !IsWindowVisible(parent) || IsIconic(parent)) break;
+                            const DWORD thread = GetWindowThreadProcessId(parent, &parentPid);
+                            if(!thread || parentPid != owner) break;
+                            h = parent;
+                            tid = thread;
+                        }
+                    }
+                    HWND layer = (HWND) (ublock) overlay;
+                    RECT bounds = {};
+                    if(overlay && (!layer || !ProgramRect(layer, bounds))) return 0;
+                    auto w = new ProgramWindow{h, owner, tid, OpenProcess(PROCESS_QUERY_INFORMATION | SYNCHRONIZE, FALSE, owner),
+                        {}, 0, false, layer, layer ? GetWindowThreadProcessId(layer, nullptr) : 0, bounds};
+                    w->followOwner = followOwner;
+                    w->openedZoomed = IsZoomed(h) != FALSE;
+                    RECT& r = w->box;
+                    RECT visible;
+                    MONITORINFO monitor = {};
+                    monitor.cbSize = sizeof(monitor);
+                    if(w->VerifyImage((HWND) (ublock) hwnd, identity) && ProgramRect(h, r) && r.right - r.left <= 16384 && r.bottom - r.top <= 16384
+                        && (r.right - r.left) * (r.bottom - r.top) <= 25000000
+                        && GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONULL), &monitor)
+                        && IntersectRect(&visible, &r, &monitor.rcMonitor) && EqualRect(&r, &visible) && w->Check(false))
+                    {
+                        w->surface = w->root;
+                        w->surfaceTid = w->tid;
+                        w->client = w->box;
+                        return (ublock) w;
+                    }
+                    delete w;
+                    return 0;
+                #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+                    (void) overlay; (void) followOwner;
+                    ProgramCall j("begin", "([B)I");
+                    auto package = j.Bytes(identity);
+                    if(!package || !j.Ok()) return 0;
+                    const jint token = j.env->CallStaticIntMethod(j.type, j.method, package);
+                    return j.Ok() && token > 0 ? (ublock) token : 0;
+                #else
+                    return 0;
+                #endif
+            }
+
+            void Utility_CloseProgramWindow(ublock window)
+            {
+                #if BOSS_WINDOWS
+                    delete (ProgramWindow*) window;
+                #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+                    ProgramCall j("end", "(I)V");
+                    if(window && window <= 0x7fffffff && j.Ok()) j.env->CallStaticVoidMethod(j.type, j.method, (jint) window);
+                #endif
+            }
+
+            bool Utility_GetProgramBounds(ublock window, rect128& rect, rect128* overlay, rect128* popup, bool* closed, sint32* popupDepth, bool* minimized, bool* maximized)
+            {
+                if(closed) *closed = false;
+                if(popupDepth) *popupDepth = 0;
+                if(maximized) *maximized = false;
+                if(minimized) *minimized = false;
+                if(popup) *popup = {};
+                if(overlay) *overlay = {};
+                #if BOSS_WINDOWS
+                    ProgramDpi dpi;
+                    auto w = (ProgramWindow*) window;
+                    if(!w) return false;
+                    if(maximized && dpi.old) *maximized = w->RootMaximized();
+                    if(!dpi.old || !w->Check(false) || (w->followOwner && !w->Select())
+                        || (popupDepth && w->surface != w->root && !w->Related(w->surface, popupDepth)))
+                    {
+                        if(closed) *closed = w->RootClosed();
+                        if(minimized && (!closed || !*closed)) *minimized = w->RootMinimized();
+                        return false;
+                    }
+                    if(popup && w->surface != w->root)
+                        *popup = {w->client.left, w->client.top, w->client.right, w->client.bottom};
+                    rect = {w->box.left, w->box.top, w->box.right, w->box.bottom};
+                    if(overlay && w->overlay)
+                        *overlay = {w->overlayBox.left, w->overlayBox.top, w->overlayBox.right, w->overlayBox.bottom};
+                    return true;
+                #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+                    ProgramCall j("bounds", "(I)[I");
+                    if(!window || window > 0x7fffffff || !j.Ok()) return false;
+                    auto data = (jintArray) j.env->CallStaticObjectMethod(j.type, j.method, (jint) window);
+                    if(!j.Ok() || !data || j.env->GetArrayLength(data) != 4) return false;
+                    jint r[4];
+                    j.env->GetIntArrayRegion(data, 0, 4, r);
+                    if(!j.Ok()) return false;
+                    rect = {r[0], r[1], r[2], r[3]};
+                    return true;
+                #else
+                    return false;
+                #endif
+            }
+
+            bool Utility_SetWindowOutlines(sint64 hwnd, const rect128* rects, const uint32* colors, sint32 count, sint32 thickness, bool ellipse, bool* captureExcluded)
+            {
+                if(captureExcluded) *captureExcluded = false;
+                #if BOSS_WINDOWS
+                    const HWND owner = (HWND) (ublock) hwnd;
+                    DWORD pid = 0;
+                    if(!owner || GetWindowThreadProcessId(owner, &pid) != GetCurrentThreadId()
+                        || pid != GetCurrentProcessId() || GetAncestor(owner, GA_ROOT) != owner) return false;
+                    OutlineLayer layer = {owner, nullptr, ellipse};
+                    if(!EnumThreadWindows(GetCurrentThreadId(), OutlineLayer::Find, (LPARAM) &layer)) return false;
+                    if(count == 0) return layer.Clear();
+                    ProgramDpi dpi;
+                    RECT bounds;
+                    if(dpi.old && rects && colors && count > 0 && thickness > 0
+                        && IsWindowVisible(owner) && !IsIconic(owner) && ProgramRect(owner, bounds)
+                        && layer.Draw(bounds, rects, colors, count, thickness, ellipse))
+                    {
+                        if(captureExcluded) *captureExcluded = OutlineLayer::Excluded(layer.window);
+                        return true;
+                    }
+                    layer.Clear();
+                    return false;
+                #else
+                    (void) hwnd; (void) rects; (void) colors; (void) count; (void) thickness; (void) ellipse;
+                    return false;
+                #endif
+            }
+
+            bool Utility_CaptureProgramWindow(ublock window, uint08s& rgb, sint32& width, sint32& height, sint32 mask, chars* reason)
+            {
+                if(reason) *reason = "unavailable";
+                #if BOSS_WINDOWS
+                    ProgramDpi dpi;
+                    auto w = (ProgramWindow*) window;
+                    rgb.Clear();
+                    width = height = 0;
+                    if(w) w->armed = false;
+                    if(!dpi.old || !w || mask < 0 || mask > 50)
+                    {
+                        if(reason) *reason = "invalid";
+                        return false;
+                    }
+                    const int cx = w->client.right - w->client.left, cy = w->client.bottom - w->client.top;
+                    w->masked = cy * mask / 100;
+                    const int rows = cy - w->masked;
+                    BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), cx, -rows, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {}};
+                    //bx261221 창 DC가 비어 있는 합성 창은 화면에 보이는 동일한 클라이언트 영역으로 한 번 더 확인한다.
+                    // 가림/보호 검사 실패 시에는 다른 경로로 시도하지 않는다. 두 경로 모두 가린 상단은 읽지 않는다.
+                    const bool layered = w->surface != w->root && (GetWindowLongPtrW(w->surface, GWL_EXSTYLE) & WS_EX_LAYERED);
+                    const auto readable = [&](bool screen)
+                    {
+                        if(!w->Check(true, reason)) return false;
+                        if(!screen) return true;
+                        if(layered) return w->CanComposite(reason);
+                        // 배경이 비칠 수 있는 창과 모양이 지정된 창은 화면 복사 대상에서 제외한다.
+                        if(GetWindowLongPtrW(w->surface, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) return false;
+                        HRGN region = CreateRectRgn(0, 0, 0, 0);
+                        if(!region) return false;
+                        const bool shaped = GetWindowRgn(w->surface, region) != ERROR;
+                        DeleteObject(region);
+                        return !shaped && w->PassesThrough(reason);
+                    };
+                    for(int pass = layered ? 1 : 0; pass < 2; ++pass)
+                    {
+                        const bool screen = (pass == 1);
+                        if(!readable(screen)) return false;
+                        HWND source = screen ? nullptr : w->surface;
+                        const int x = screen ? w->client.left : 0;
+                        const int y = (screen ? w->client.top : 0) + w->masked;
+                        HDC src = GetDC(source), dst = src ? CreateCompatibleDC(src) : nullptr;
+                        void* pixels = nullptr;
+                        HBITMAP dib = dst ? CreateDIBSection(src, &info, DIB_RGB_COLORS, &pixels, nullptr, 0) : nullptr;
+                        HGDIOBJ old = (dib && pixels) ? SelectObject(dst, dib) : nullptr;
+                        const bool selected = old && old != HGDI_ERROR;
+                        const bool ok = selected && BitBlt(dst, 0, 0, cx, rows, src, x, y, layered ? (SRCCOPY | CAPTUREBLT) : SRCCOPY) && GdiFlush();
+                        if(selected) SelectObject(dst, old);
+                        if(dst) DeleteDC(dst);
+                        if(src) ReleaseDC(source, src);
+                        if(!ok)
+                        {
+                            if(dib) DeleteObject(dib);
+                            if(reason) *reason = "copy";
+                            continue;
+                        }
+                        if(!readable(screen))
+                        {
+                            DeleteObject(dib);
+                            return false;
+                        }
+                        bytes in = (bytes) pixels;
+                        int i = 1;
+                        while(i < cx * rows && !std::memcmp(in + 4 * i, in, 3)) ++i;
+                        if(i == cx * rows)
+                        {
+                            DeleteObject(dib);
+                            if(reason) *reason = "uniform";
+                            continue;
+                        }
+                        uint08* out = rgb.AtDumping(0, 3 * cx * cy);
+                        std::memset(out, 0, 3 * cx * w->masked);
+                        out += 3 * cx * w->masked;
+                        for(int n = 0; n < cx * rows; ++n, in += 4, out += 3)
+                        {
+                            out[0] = in[2]; out[1] = in[1]; out[2] = in[0];
+                        }
+                        DeleteObject(dib);
+                        width = cx;
+                        height = cy;
+                        w->armed = true;
+                        if(reason) *reason = nullptr;
+                        return true;
+                    }
+                    return false;
+                #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+                    width = height = 0;
+                    rgb.Clear();
+                    ProgramCall j("capture", "(II)[B");
+                    if(!window || window > 0x7fffffff || !j.Ok()) return false;
+                    auto data = (jbyteArray) j.env->CallStaticObjectMethod(j.type, j.method, (jint) window, mask);
+                    if(!j.Ok() || !data) return false;
+                    const jint n = j.env->GetArrayLength(data) - 8;
+                    if(n <= 0 || n > 3 * 8000000) return false;
+                    jint size[2];
+                    j.env->GetByteArrayRegion(data, 0, 8, (jbyte*) size);
+                    if(!j.Ok() || size[0] <= 0 || size[1] <= 0 || (sint64) size[0] * size[1] != n / 3 || n % 3) return false;
+                    j.env->GetByteArrayRegion(data, 8, n, (jbyte*) rgb.AtDumping(0, n));
+                    if(!j.Ok()) {rgb.Clear(); return false;}
+                    if(reason) *reason = nullptr;
+                    width = size[0];
+                    height = size[1];
+                    return true;
+                #else
+                    rgb.Clear();
+                    width = height = 0;
+                    return false;
+                #endif
+            }
+
+            bool Utility_SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload), payload data, bool* beforeDown)
+            {
+                if(beforeDown) *beforeDown = false;
+                #if BOSS_WINDOWS
+                    ProgramDpi dpi;
+                    auto w = (ProgramWindow*) window;
+                    if(!w || !w->armed) return false;
+                    w->armed = false;
+                    const auto interrupted = [&]() {return Utility_IsProgramBreak() || (stop && stop(data));};
+                    if(!dpi.old || (kind != 0 && kind != 1) || interrupted()) return false;
+                    if(beforeDown) *beforeDown = true;
+                    if(!w->Check(true, nullptr, ProgramWindow::Stage::BeforeDown)) return false;
+                    const RECT& r = w->client;
+                    const auto valid = [&](int u, int v) {
+                        return 0 <= u && u < r.right-r.left && w->masked <= v && v < r.bottom-r.top;
+                    };
+                    if(!valid(x, y) || (kind && !valid(x2, y2))) return false;
+
+                    //bx261222 실제 포인터는 모니터 원점이 음수인 경우도 화면 물리 픽셀로 이동한다.
+                    const int steps = kind ? 12 : 0;
+                    POINT path[13];
+                    HWND h = nullptr;
+                    for(int i = 0; i <= steps; ++i)
+                    {
+                        const POINT p = {r.left+x+(kind ? (x2-x)*i/steps : 0), r.top+y+(kind ? (y2-y)*i/steps : 0)};
+                        if(!i) h = WindowFromPoint(p);
+                        if(!w->Owns(h) || WindowFromPoint(p) != h) return false;
+                        path[i] = p;
+                    }
+                    const DWORD tid = GetWindowThreadProcessId(h, nullptr);
+                    RECT child;
+                    if(!tid || !ProgramRect(h, child)) return false;
+                    const auto held = [](int key) {return (GetAsyncKeyState(key) & 0x8000) != 0;};
+                    const auto ready = [&](POINT p, bool dragging)
+                    {
+                        RECT now;
+                        GUITHREADINFO gui = {};
+                        gui.cbSize = sizeof(gui);
+                        const auto stage = dragging ? ProgramWindow::Stage::AfterDown : ProgramWindow::Stage::BeforeDown;
+                        if(interrupted() || !w->Check(true, nullptr, stage) || !w->Owns(h) || GetWindowThreadProcessId(h, nullptr) != tid
+                            || !ProgramRect(h, now) || !EqualRect(&now, &child) || !PtInRect(&child, p)
+                            || WindowFromPoint(p) != h || !GetGUIThreadInfo(0, &gui)
+                            || (gui.hwndCapture && (!dragging || !w->Owns(gui.hwndCapture)))) return false;
+                        // 기존 누름이나 조합키를 자동화가 이어받지 않도록 한다.
+                        return !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) && !held(VK_LWIN) && !held(VK_RWIN)
+                            && !held(VK_MBUTTON) && !held(VK_XBUTTON1) && !held(VK_XBUTTON2)
+                            && !held(VK_RBUTTON) && (dragging || !held(VK_LBUTTON));
+                    };
+                    const auto at = [](POINT p) {
+                        POINT actual;
+                        return GetCursorPos(&actual) && actual.x == p.x && actual.y == p.y;
+                    };
+                    const auto settle = [&](int ms) {
+                        for(int i = 0; i < ms; i += 4) {
+                            if(interrupted()) return false;
+                            ::Sleep(4);
+                        }
+                        return !interrupted();
+                    };
+                    if(!ready(path[0], false) || interrupted() || !SetCursorPos(path[0].x, path[0].y)
+                        || !settle(32) || !ready(path[0], false) || !at(path[0]) || interrupted()) return false;
+
+                    // 정상 종료, 중단, 대상 변경 중 어느 경우에도 직접 누른 버튼만 해제한다.
+                    struct Press
+                    {
+                        bool down;
+                        static bool Send(DWORD flag)
+                        {
+                            INPUT input = {};
+                            input.type = INPUT_MOUSE;
+                            input.mi.dwFlags = flag;
+                            return SendInput(1, &input, sizeof(input)) == 1;
+                        }
+                        bool Release()
+                        {
+                            if(down && Send(MOUSEEVENTF_LEFTUP)) down = false;
+                            return !down;
+                        }
+                        ~Press() {if(down) Release();}
+                    };
+                    if(beforeDown) *beforeDown = false;
+                    Press press = {Press::Send(MOUSEEVENTF_LEFTDOWN)};
+                    if(!press.down) return false;
+                    // WPF가 실제 왼쪽 버튼의 눌림 상태를 처리할 시간을 둔다.
+                    if(!settle(kind ? 16 : 40)) return false;
+                    for(int i = 1; i <= steps; ++i)
+                    {
+                        const POINT p = path[i];
+                        if(!ready(p, true) || !at(path[i-1]) || interrupted() || !SetCursorPos(p.x, p.y)
+                            || !settle(12)) return false;
+                    }
+                    //bx261222 누르는 순간 팝업을 여닫는 컨트롤은 같은 소유 창 내의 전환만 인정한다.
+                    // 새 창에 다시 누르지 않고, 이미 누른 버튼만 해제한 뒤 다음 캡처에서 좌표를 갱신한다.
+                    if(!kind && w->followOwner && !interrupted() && at(path[0]) && w->Check(false))
+                    {
+                        const HWND next = w->Front();
+                        if(next && next != w->surface && !interrupted()) return press.Release();
+                    }
+                    // 클릭을 이미 전달한 뒤 기준 창이 닫히거나 최소화되었다면 해제만 전송하고 클릭 결과를 보존한다.
+                    if(!ready(path[steps], true) && (kind || (!w->RootClosed() && !w->RootMinimized()))) return false;
+                    if(!at(path[steps]) || interrupted()) return false;
+                    return press.Release();
+                #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+                    if(stop && stop(data)) return false;
+                    ProgramCall j("perform", "(IIIIII)V");
+                    if(!window || window > 0x7fffffff || !j.Ok()) return false;
+                    j.env->CallStaticVoidMethod(j.type, j.method, (jint) window, kind, x, y, x2, y2);
+                    return j.Ok();
+                #else
+                    return false;
+                #endif
+            }
+
+            #if BOSS_WINDOWS
+            namespace
+            {
+                // 전용 작업 스레드의 Esc 메시지만 소비한다.
+                const int ProgramBreakId = 0x53A7;
+                thread_local bool ProgramBreakMonitoring = false;
+                thread_local bool ProgramBreakRegistered = false;
+                thread_local bool ProgramBreakLatched = false;
+
+                bool TakeProgramBreak()
+                {
+                    MSG msg = {};
+                    const HWND threadOnly = (HWND) (INT_PTR) -1;
+                    return PeekMessageW(&msg, threadOnly, WM_HOTKEY, WM_HOTKEY, PM_NOREMOVE)
+                        && msg.wParam == ProgramBreakId
+                        && PeekMessageW(&msg, threadOnly, WM_HOTKEY, WM_HOTKEY, PM_REMOVE);
+                }
+            }
+            #endif
+
+            bool Utility_SetProgramBreakMonitor(bool enable)
+            {
+                #if BOSS_WINDOWS
+                    if(enable)
+                    {
+                        if(ProgramBreakMonitoring) return ProgramBreakRegistered;
+                        ProgramBreakMonitoring = true;
+                        ProgramBreakLatched = false;
+                        // MOD_NOREPEAT. 단축키가 이미 사용 중이면 눌림 상태를 직접 확인한다.
+                        ProgramBreakRegistered = RegisterHotKey(nullptr, ProgramBreakId, 0x4000, VK_ESCAPE) != FALSE;
+                        return ProgramBreakRegistered;
+                    }
+                    if(ProgramBreakRegistered)
+                    {
+                        if(!UnregisterHotKey(nullptr, ProgramBreakId)) return false;
+                        while(TakeProgramBreak()) {}
+                    }
+                    ProgramBreakMonitoring = ProgramBreakRegistered = ProgramBreakLatched = false;
+                    return true;
+                #else
+                    (void) enable;
+                    return false;
+                #endif
+            }
+
+            bool Utility_IsProgramBreak()
+            {
+                #if BOSS_WINDOWS
+                    const bool held = ((GetAsyncKeyState(VK_ESCAPE) | GetAsyncKeyState(VK_PAUSE) |
+                        GetAsyncKeyState(VK_CANCEL)) & 0x8000) != 0;
+                    if(!ProgramBreakMonitoring) return held;
+                    if(held || (ProgramBreakRegistered && TakeProgramBreak())) ProgramBreakLatched = true;
+                    return ProgramBreakLatched;
+                #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+                    ProgramCall j("stopped", "()Z");
+                    if(!j.Ok()) return true;
+                    const jboolean stopped = j.env->CallStaticBooleanMethod(j.type, j.method);
+                    return !j.Ok() || stopped;
+                #else
+                    return false;
+                #endif
+            }
+
+            String Utility_GetProgramControls(ublock window)
+            {
+                #if BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+                    ProgramCall j("nodeData", "(I)[B");
+                    if(!window || window > 0x7fffffff || !j.Ok()) return String();
+                    return j.Text(j.env->CallStaticObjectMethod(j.type, j.method, (jint) window));
+                #else
+                    return "[]";
                 #endif
             }
 
@@ -1412,6 +2617,23 @@ namespace BOSS
                 return -1;
             }
 
+            bool Popup_OpenLocalDocument(chars path)
+            {
+                #if BOSS_WINDOWS
+                    if(!path || String(path).Right(5) != ".html") return false;
+                    Popup_ProgramDialog(path, nullptr, false, false, nullptr);
+                    return true;
+                #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+                    ProgramCall j("openLocalHtml", "([B)V");
+                    auto name = j.Bytes(path);
+                    if(!name || !j.Ok()) return false;
+                    j.env->CallStaticVoidMethod(j.type, j.method, name);
+                    return j.Ok();
+                #else
+                    return false;
+                #endif
+            }
+
             void Popup_ProgramDialog(chars exepath, chars args, bool admin, bool hide, chars dirpath, ublock* getpid)
             {
                 #if BOSS_WINDOWS
@@ -1473,7 +2695,7 @@ namespace BOSS
             void Popup_KillProgramDialog(ublock pid)
             {
                 #if BOSS_WINDOWS
-                    TerminateProcess((HANDLE) pid, 1);
+                    if(pid) {TerminateProcess((HANDLE) pid, 1); CloseHandle((HANDLE) pid);}
                 #endif
             }
 
@@ -1700,6 +2922,35 @@ namespace BOSS
 
                 Memory::Copy(format, (chars) NewName, length);
                 return true;
+            }
+
+            bool Sound_PlayWave(bytes data, sint32 size)
+            {
+                #if BOSS_WINDOWS
+                    //bx261222 PlaySoundW에는 버퍼 길이 인자가 없으므로 기본 PCM 헤더와 데이터 범위를 먼저 확인한다.
+                    if(!data || size <= 44 || std::memcmp(data, "RIFF", 4)
+                        || std::memcmp(data + 8, "WAVEfmt ", 8) || std::memcmp(data + 36, "data", 4)) return false;
+                    const auto word = [&](int i) {return uint32(data[i]) | (uint32(data[i + 1]) << 8);};
+                    const auto dword = [&](int i) {return word(i) | (word(i + 2) << 16);};
+                    const uint32 channels = word(22), rate = dword(24), bits = word(34);
+                    const uint32 frame = channels * (bits / 8);
+                    if(dword(4) != uint32(size - 8) || dword(16) != 16 || word(20) != 1
+                        || (channels != 1 && channels != 2) || (bits != 8 && bits != 16)
+                        || !rate || dword(28) != uint64(rate) * frame || word(32) != frame
+                        || dword(40) != uint32(size - 44) || dword(40) % frame) return false;
+
+                    const auto dll = LoadLibraryExW(L"winmm.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+                    if(!dll) return false;
+                    const auto address = GetProcAddress(dll, "PlaySoundW");
+                    decltype(&::PlaySoundW) play = nullptr;
+                    std::memcpy(&play, &address, sizeof(play));
+                    const bool ok = play && play((LPCWSTR) data, nullptr, SND_MEMORY | SND_NODEFAULT | SND_SYNC);
+                    FreeLibrary(dll);
+                    return ok;
+                #else
+                    (void) data; (void) size;
+                    return false;
+                #endif
             }
 
             class WebNativePrivate

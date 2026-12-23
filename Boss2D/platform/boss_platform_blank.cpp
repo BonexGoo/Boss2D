@@ -234,8 +234,9 @@
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
         }
 
-        void Platform::SetWindowRaise()
+        void Platform::SetWindowRaise(bool noActivate)
         {
+            (void) noActivate;
             BOSS_ASSERT("호출시점이 적절하지 않습니다", g_data && g_window);
 
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
@@ -319,8 +320,9 @@
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
         }
 
-        void Platform::SetWindowFlash()
+        void Platform::SetWindowFlash(bool once)
         {
+            (void) once;
             BOSS_ASSERT("호출시점이 적절하지 않습니다", g_data && g_window);
 
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
@@ -556,6 +558,11 @@
         sint32 Platform::Popup::MessageDialog(chars title, chars text, DialogButtonType type)
         {
             return PlatformImpl::Wrap::Popup_MessageDialog(title, text, type);
+        }
+
+        bool Platform::Popup::OpenLocalDocument(chars path)
+        {
+            return PlatformImpl::Wrap::Popup_OpenLocalDocument(path);
         }
 
         void Platform::Popup::OpenProgramDialog(chars exepath, chars args, bool admin, bool hide, chars dirpath, ublock* getpid)
@@ -924,6 +931,66 @@
         sint32 Platform::Utility::EnumPrograms(Context& programs, bool visible_only)
         {
             return PlatformImpl::Wrap::Utility_EnumPrograms(programs, visible_only);
+        }
+
+        bool Platform::Utility::SyncWindowOutlines(sint64 host)
+        {
+            return PlatformImpl::Wrap::Utility_SyncWindowOutlines(host);
+        }
+
+        bool Platform::Utility::UpdateProgramFrameOrder(sint64 host, sint64 targetPid, bool raise, bool& attempted, sint64 target)
+        {
+            return PlatformImpl::Wrap::Utility_UpdateProgramFrameOrder(host, targetPid, raise, attempted, target);
+        }
+
+        bool Platform::Utility::PrepareProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 host, bool restore, bool* minimized, bool* above, ublock window)
+        {
+            return PlatformImpl::Wrap::Utility_PrepareProgramWindow(hwnd, pid, identity, host, restore, minimized, above, window);
+        }
+
+        ublock Platform::Utility::OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner)
+        {
+            return PlatformImpl::Wrap::Utility_OpenProgramWindow(hwnd, pid, identity, overlay, followOwner);
+        }
+
+        void Platform::Utility::CloseProgramWindow(ublock window)
+        {
+            PlatformImpl::Wrap::Utility_CloseProgramWindow(window);
+        }
+
+        bool Platform::Utility::GetProgramBounds(ublock window, rect128& rect, rect128* overlay, rect128* popup, bool* closed, sint32* popupDepth, bool* minimized, bool* maximized)
+        {
+            return PlatformImpl::Wrap::Utility_GetProgramBounds(window, rect, overlay, popup, closed, popupDepth, minimized, maximized);
+        }
+
+        bool Platform::Utility::SetWindowOutlines(sint64 hwnd, const rect128* rects, const uint32* colors, sint32 count, sint32 thickness, bool ellipse, bool* captureExcluded)
+        {
+            return PlatformImpl::Wrap::Utility_SetWindowOutlines(hwnd, rects, colors, count, thickness, ellipse, captureExcluded);
+        }
+
+        bool Platform::Utility::CaptureProgramWindow(ublock window, uint08s& rgb, sint32& width, sint32& height, sint32 mask, chars* reason)
+        {
+            return PlatformImpl::Wrap::Utility_CaptureProgramWindow(window, rgb, width, height, mask, reason);
+        }
+
+        bool Platform::Utility::SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload), payload data, bool* beforeDown)
+        {
+            return PlatformImpl::Wrap::Utility_SendProgramGesture(window, kind, x, y, x2, y2, stop, data, beforeDown);
+        }
+
+        bool Platform::Utility::SetProgramBreakMonitor(bool enable)
+        {
+            return PlatformImpl::Wrap::Utility_SetProgramBreakMonitor(enable);
+        }
+
+        bool Platform::Utility::IsProgramBreak()
+        {
+            return PlatformImpl::Wrap::Utility_IsProgramBreak();
+        }
+
+        String Platform::Utility::GetProgramControls(ublock window)
+        {
+            return PlatformImpl::Wrap::Utility_GetProgramControls(window);
         }
 
         chars Platform::Utility::GetDeviceID()
@@ -2109,6 +2176,11 @@
         ////////////////////////////////////////////////////////////////////////////////
         // SOUND
         ////////////////////////////////////////////////////////////////////////////////
+        bool Platform::Sound::PlayWave(bytes data, sint32 size)
+        {
+            return PlatformImpl::Wrap::Sound_PlayWave(data, size);
+        }
+
         Strings Platform::Sound::GetAllNames(String* spec)
         {
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);

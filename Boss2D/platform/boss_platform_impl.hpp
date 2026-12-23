@@ -79,6 +79,19 @@ namespace BOSS
             bool Utility_CreateDesktopShortcut(chars title, chars key, chars value, bytes png, sint32 pngsize, chars extrakey, chars extravalue);
             chars Utility_GetOSName();
             sint32 Utility_EnumPrograms(Context& programs, bool visible_only);
+            void RaiseWindowNoActivate(sint64 hwnd);
+            bool Utility_SyncWindowOutlines(sint64 host);
+            bool Utility_UpdateProgramFrameOrder(sint64 host, sint64 targetPid, bool raise, bool& attempted, sint64 target);
+            bool Utility_PrepareProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 host, bool restore, bool* minimized, bool* above, ublock window);
+            ublock Utility_OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner);
+            void Utility_CloseProgramWindow(ublock window);
+            bool Utility_GetProgramBounds(ublock window, rect128& rect, rect128* overlay, rect128* popup, bool* closed, sint32* popupDepth, bool* minimized, bool* maximized = nullptr);
+            bool Utility_SetWindowOutlines(sint64 hwnd, const rect128* rects, const uint32* colors, sint32 count, sint32 thickness, bool ellipse, bool* captureExcluded);
+            bool Utility_CaptureProgramWindow(ublock window, uint08s& rgb, sint32& width, sint32& height, sint32 mask, chars* reason);
+            bool Utility_SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload), payload data, bool* beforeDown);
+            bool Utility_SetProgramBreakMonitor(bool enable);
+            bool Utility_IsProgramBreak();
+            String Utility_GetProgramControls(ublock window);
             chars Utility_GetDeviceID();
             sint64 Utility_CurrentAvailableMemory(sint64* totalbytes);
             double Utility_CurrentTrafficCPU();
@@ -96,6 +109,7 @@ namespace BOSS
 
             bool Popup_FileDialog(DialogShellType type, String& path, String* shortpath, chars title, wchars filters, sint32* filterresult);
             sint32 Popup_MessageDialog(chars title, chars text, DialogButtonType type);
+            bool Popup_OpenLocalDocument(chars path);
             void Popup_ProgramDialog(chars exepath, chars args, bool admin, bool hide, chars dirpath, ublock* getpid = nullptr);
             void Popup_KillProgramDialog(ublock pid);
             sint64 Popup_FindWindowHandle(chars titlename);
@@ -117,6 +131,8 @@ namespace BOSS
             WString File_ExtensionName(wchars itemname);
             sint32 File_GetDriveCode();
             bool File_Tempname(char* format, sint32 length);
+
+            bool Sound_PlayWave(bytes data, sint32 size);
 
             h_web_native Web_CreateNative(chars url, bool clearcookies, Platform::Web::EventCB cb, payload data);
             void Web_ReleaseNative(h_web_native web_native);
