@@ -1079,23 +1079,57 @@ namespace BOSS
                         return front;
                     }
 
+                    bool ReadFrame(RECT& target, RECT& layer, chars* reason = nullptr) const
+                    {
+                        const auto fail = [reason](chars code) {if(reason) *reason = code; return false;};
+                        DWORD affinity = 0;
+                        if(!InProcess(root) || GetAncestor(root, GA_ROOT) != root || !IsWindowVisible(root)
+                            || (!followOwner && !IsWindowEnabled(root)) || GetWindowThreadProcessId(root, nullptr) != tid || IsIconic(root) || IsHungAppWindow(root)
+                            || !ProgramRect(root, target)) return fail("target");
+                        if(GetWindowDisplayAffinity(root, &affinity) && affinity != WDA_NONE) return fail("protected");
+                        if(overlay)
+                        {
+                            DWORD owner = 0;
+                            if(!overlayTid || GetWindowThreadProcessId(overlay, &owner) != overlayTid
+                                || owner != GetCurrentProcessId() || GetAncestor(overlay, GA_ROOT) != overlay
+                                || !IsWindowVisible(overlay) || IsIconic(overlay) || !IsWindowEnabled(overlay)
+                                || !(GetWindowLongPtrW(overlay, GWL_EXSTYLE) & WS_EX_LAYERED)
+                                || !ProgramRect(overlay, layer)) return fail("target");
+                        }
+                        return true;
+                    }
+
+                    static bool OnMonitor(const RECT& area)
+                    {
+                        MONITORINFO mon = {};
+                        mon.cbSize = sizeof(mon);
+                        RECT visible;
+                        return GetMonitorInfoW(MonitorFromRect(&area, MONITOR_DEFAULTTONULL), &mon)
+                            && IntersectRect(&visible, &area, &mon.rcMonitor) && EqualRect(&area, &visible);
+                    }
+
+                    //bx261224 캡처 전 영역 조회에서만 같은 크기의 창 이동을 반영한다.
+                    // 팝업이 바뀌거나 위치가 달라졌다면 다시 캡처해야 입력할 수 있다.
                     bool Select()
                     {
-                        armed = false;
+                        RECT target = {}, layer = {};
+                        const auto sameSize = [](const RECT& a, const RECT& b) {
+                            return sint64(a.right) - a.left == sint64(b.right) - b.left
+                                && sint64(a.bottom) - a.top == sint64(b.bottom) - b.top;
+                        };
+                        if(!ReadFrame(target, layer) || !sameSize(box, target)
+                            || (overlay && !sameSize(overlayBox, layer))
+                            || (!EqualRect(&box, &target) && !OnMonitor(target))) return false;
                         surface = Front();
                         if(!surface || IsHungAppWindow(surface) || !ProgramRect(surface, client)) return false;
                         const auto w = client.right - client.left, h = client.bottom - client.top;
                         if(w <= 0 || h <= 0 || w > 16384 || h > 16384 || w*h > 25000000) return false;
-                        if(surface != root)
-                        {
-                            MONITORINFO mon = {};
-                            mon.cbSize = sizeof(mon);
-                            RECT visible;
-                            if(!GetMonitorInfoW(MonitorFromRect(&client, MONITOR_DEFAULTTONULL), &mon)
-                                || !IntersectRect(&visible, &client, &mon.rcMonitor) || !EqualRect(&client, &visible)) return false;
-                        }
+                        if(surface != root && !OnMonitor(client)) return false;
                         surfaceTid = GetWindowThreadProcessId(surface, nullptr);
-                        return surfaceTid && (surface != root || EqualRect(&box, &client));
+                        if(!surfaceTid || (surface == root && !EqualRect(&target, &client))) return false;
+                        box = target;
+                        overlayBox = layer;
+                        return true;
                     }
 
                     bool Owns(HWND h) const
@@ -1170,21 +1204,11 @@ namespace BOSS
                         const auto fail = [reason](chars code) {if(reason) *reason = code; return false;};
                         DWORD affinity = 0;
                         RECT now;
-                        if(!InProcess(root) || GetAncestor(root, GA_ROOT) != root || !IsWindowVisible(root)
-                            || (!followOwner && !IsWindowEnabled(root)) || GetWindowThreadProcessId(root, nullptr) != tid || IsIconic(root) || IsHungAppWindow(root)
-                            || !ProgramRect(root, now) || !EqualRect(&box, &now)) return fail("target");
-                        if(GetWindowDisplayAffinity(root, &affinity) && affinity != WDA_NONE) return fail("protected");
-                        if(overlay)
-                        {
-                            DWORD owner = 0;
-                            if(!overlayTid || GetWindowThreadProcessId(overlay, &owner) != overlayTid
-                                || owner != GetCurrentProcessId() || GetAncestor(overlay, GA_ROOT) != overlay
-                                || !IsWindowVisible(overlay) || IsIconic(overlay) || !IsWindowEnabled(overlay)
-                                || !(GetWindowLongPtrW(overlay, GWL_EXSTYLE) & WS_EX_LAYERED)
-                                || !ProgramRect(overlay, now) || !EqualRect(&overlayBox, &now)) return fail("target");
-                            if(visible && (box.left < now.left || box.top < now.top
-                                || box.right > now.right || box.bottom > now.bottom)) return fail("target");
-                        }
+                        RECT layer = {};
+                        if(!ReadFrame(now, layer, reason)) return false;
+                        if(!EqualRect(&box, &now) || (overlay && !EqualRect(&overlayBox, &layer))) return fail("target");
+                        if(overlay && visible && (box.left < layer.left || box.top < layer.top
+                            || box.right > layer.right || box.bottom > layer.bottom)) return fail("target");
                         if(!visible) return true;
                         if(Utility_IsProgramBreak()) return fail("stopped");
                         if(!surface || Front() != surface || !Owns(surface) || !Related(surface)
@@ -1418,37 +1442,70 @@ namespace BOSS
                 #endif
             }
 
+            #if BOSS_WINDOWS
+            template<typename Related>
+            static bool QueryProgramAbove(HWND layer, HWND root, const Related& related, bool& above)
+            {
+                // 포커스와 실제 창 순서는 다를 수 있다. 관계없는 창과 클릭을 받지 않는 보조 창은 건너뛴다.
+                above = false;
+                using DwmQuery = HRESULT (WINAPI*)(HWND, DWORD, PVOID, DWORD);
+                auto query = ProgramProc<DwmQuery>("DwmGetWindowAttribute", L"dwmapi.dll");
+                int count = 0;
+                for(HWND top = layer; (top = GetWindow(top, GW_HWNDPREV)) != nullptr;)
+                {
+                    if(++count > 1024) return false;
+                    if(!IsWindowVisible(top) || IsIconic(top)) continue;
+                    if(top != root && (!IsWindowEnabled(top) || !related(top)
+                        || (GetWindowLongPtrW(top, GWL_EXSTYLE) & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)))) continue;
+                    DWORD cloaked = 0;
+                    if(query && SUCCEEDED(query(top, 14, &cloaked, sizeof(cloaked))) && cloaked) continue;
+                    above = true;
+                    break;
+                }
+                return true;
+            }
+            #endif
+
             bool Utility_UpdateProgramFrameOrder(sint64 host, sint64 targetPid, bool raise, bool& attempted, sint64 target)
             {
                 attempted = false;
                 #if BOSS_WINDOWS
-                    // 위젯이 본창 또는 소유 팝업의 순서 역전을 확인한 경우만 한 번 올린다.
-                    // 활성 창이 타사 앱으로 바뀌었거나 같은 앱의 무관한 창이면 개입하지 않는다.
                     const HWND frame = (HWND) (ublock) host;
                     DWORD pid = 0;
-                    if(!raise || targetPid <= 0 || targetPid > 0xFFFFFFFFLL || !frame
+                    if(!raise || targetPid <= 0 || targetPid > 0xFFFFFFFFLL || targetPid == GetCurrentProcessId() || !frame
                         || GetWindowThreadProcessId(frame, &pid) != GetCurrentThreadId()
                         || pid != GetCurrentProcessId() || GetAncestor(frame, GA_ROOT) != frame
-                        || !IsWindowVisible(frame) || IsIconic(frame)) return false;
+                        || !IsWindowVisible(frame) || !IsWindowEnabled(frame) || IsIconic(frame)) return false;
                     const HWND root = (HWND) (ublock) target;
-                    const HWND front = GetForegroundWindow();
-                    if(!front) return false;
-                    if(front != frame)
+                    const auto related = [&](HWND h)
                     {
-                        HWND h = front;
-                        for(int i = 0; ; ++i)
+                        for(int i = 0; h && i < 32; ++i)
                         {
                             DWORD current = 0;
-                            if(!h || i >= 32 || !GetWindowThreadProcessId(h, &current) || current != targetPid) return false;
-                            if(!root || h == root) break;
+                            if(!GetWindowThreadProcessId(h, &current) || current != targetPid) return false;
+                            if(!root || h == root) return true;
                             h = GetWindow(h, GW_OWNER);
                         }
-                    }
-                    if(front != GetForegroundWindow()) return false;
+                        return false;
+                    };
+                    if(root && (!related(root) || GetAncestor(root, GA_ROOT) != root
+                        || !IsWindowVisible(root) || IsIconic(root))) return false;
+                    const HWND front = GetForegroundWindow();
+                    if(!front || (front != frame && !related(front))) return false;
+
+                    // 클릭과 드래그가 끝나기 전에 포커스를 바꾸면 대상이 마우스 캡처를 잃는다.
+                    GUITHREADINFO gui = {};
+                    gui.cbSize = sizeof(gui);
+                    if(!GetGUIThreadInfo(0, &gui) || gui.hwndCapture
+                        || ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)
+                            | GetAsyncKeyState(VK_MBUTTON)) & 0x8000)) return false;
+
+                    // 작업 스레드의 요청이 도착하는 사이 순서가 바뀌거나 다른 앱으로 전환될 수 있다.
+                    bool above = false;
+                    if(!QueryProgramAbove(frame, root, related, above) || !above
+                        || front != GetForegroundWindow()) return false;
                     attempted = true;
-                    // 일반 창 그룹 내부에서만 이동한다. 실패해도 최상위 고정으로 우회하지 않는다.
-                    return SetWindowPos(frame, HWND_TOP, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
+                    return SetForegroundWindow(frame) != FALSE;
                 #else
                     (void) host; (void) targetPid; (void) raise; (void) target;
                     return false;
@@ -1493,22 +1550,7 @@ namespace BOSS
                         return !Utility_IsProgramBreak() && w->RootMinimized() && ShowWindowAsync(w->root, command) != FALSE;
                     }
                     if(!layer || !above) return true;
-                    // 포커스와 실제 창 순서는 다를 수 있다. 관계없는 창과 클릭을 받지 않는 보조 창은 건너뛴다.
-                    using DwmQuery = HRESULT (WINAPI*)(HWND, DWORD, PVOID, DWORD);
-                    auto query = ProgramProc<DwmQuery>("DwmGetWindowAttribute", L"dwmapi.dll");
-                    int count = 0;
-                    for(HWND top = layer; (top = GetWindow(top, GW_HWNDPREV)) != nullptr;)
-                    {
-                        if(++count > 1024) return false;
-                        if(!IsWindowVisible(top) || IsIconic(top)) continue;
-                        if(top != w->root && (!IsWindowEnabled(top) || !w->Related(top)
-                            || (GetWindowLongPtrW(top, GWL_EXSTYLE) & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)))) continue;
-                        DWORD cloaked = 0;
-                        if(query && SUCCEEDED(query(top, 14, &cloaked, sizeof(cloaked))) && cloaked) continue;
-                        *above = true;
-                        break;
-                    }
-                    return true;
+                    return QueryProgramAbove(layer, w->root, [&](HWND top) {return w->Related(top);}, *above);
                 #else
                     (void) hwnd; (void) pid; (void) identity; (void) host; (void) restore; (void) window;
                     return false;
@@ -1594,8 +1636,9 @@ namespace BOSS
                     ProgramDpi dpi;
                     auto w = (ProgramWindow*) window;
                     if(!w) return false;
+                    if(w->followOwner) w->armed = false;
                     if(maximized && dpi.old) *maximized = w->RootMaximized();
-                    if(!dpi.old || !w->Check(false) || (w->followOwner && !w->Select())
+                    if(!dpi.old || !(w->followOwner ? w->Select() : w->Check(false))
                         || (popupDepth && w->surface != w->root && !w->Related(w->surface, popupDepth)))
                     {
                         if(closed) *closed = w->RootClosed();
@@ -1857,7 +1900,11 @@ namespace BOSS
                     if(!kind && w->followOwner && !interrupted() && at(path[0]) && w->Check(false))
                     {
                         const HWND next = w->Front();
-                        if(next && next != w->surface && !interrupted()) return press.Release();
+                        //bx261224 이전 팝업이 닫히고 부모가 다시 활성화되기 전에는 Front가 잠시 비어 있다.
+                        // 이미 전달한 누름은 해제만 하고 새 좌표에 재전송하지 않는다.
+                        const bool switching = !next && !IsWindowEnabled(w->root)
+                            && (!IsWindowVisible(w->surface) || !IsWindowEnabled(w->surface));
+                        if(((next && next != w->surface) || switching) && !interrupted()) return press.Release();
                     }
                     // 클릭을 이미 전달한 뒤 기준 창이 닫히거나 최소화되었다면 해제만 전송하고 클릭 결과를 보존한다.
                     if(!ready(path[steps], true) && (kind || (!w->RootClosed() && !w->RootMinimized()))) return false;

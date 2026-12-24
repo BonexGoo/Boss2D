@@ -738,13 +738,13 @@ public:
         /// @return 표시할 레이어가 없거나 정렬 성공 시 true, 정렬 실패 또는 미지원 시 false
         static bool SyncWindowOutlines(sint64 host);
 
-        /// @brief Windows에서 대상이 앞에 있음을 확인한 뒤 호스트를 한 번 올립니다. 최상위 고정이나 활성화는 하지 않습니다.
+        /// @brief Windows에서 대상 본창 또는 소유 팝업이 앞에 있을 때 호스트의 전경 활성화를 요청합니다.
         /// @param host : 현재 UI 스레드가 소유한 호스트 창 핸들
         /// @param targetPid : 선택한 대상의 프로세스 ID
         /// @param raise : PrepareProgramWindow에서 대상이 호스트 앞에 있는 것으로 확인한 경우에만 true
-        /// @param attempted : 실제 순서 변경을 요청했으면 true입니다. 같은 역전이 지속되면 재시도하지 않습니다.
+        /// @param attempted : SetForegroundWindow를 호출했으면 true입니다. 다른 앱을 사용하거나 마우스 입력 중이면 요청을 보류합니다.
         /// @param target : 선택한 본창 핸들. 지정 시 해당 본창과 그 소유 팝업만 전경 대상으로 허용합니다.
-        /// @return 일반 창 그룹 안에서 순서 변경 요청이 성공하면 true. 결과는 PrepareProgramWindow로 다시 확인합니다.
+        /// @return SetForegroundWindow가 성공을 반환하면 true. 실제 순서는 PrepareProgramWindow로 재확인한 뒤 필요하면 다시 요청합니다.
         static bool UpdateProgramFrameOrder(sint64 host, sint64 targetPid, bool raise, bool& attempted, sint64 target = 0);
 
         /// @brief Windows에서 대상 창의 최소화 상태와 표시 순서를 확인하고 필요하면 비동기 복원을 요청합니다.
@@ -786,7 +786,9 @@ public:
         /// @param maximized : Windows에서 핸들을 연 뒤 같은 기준 창이 새로 최대화되거나 전체 화면 또는 덮개보다 크게 확대되면 true입니다.
         ///     크기 변경으로 함수가 false를 반환할 때도 확인할 수 있습니다. 팝업, 단순 이동, 미지원 환경은 false이며 nullptr로 생략 가능합니다.
         /// @note 추적 중에는 매 캡처 전에 호출합니다. rect는 본창이고 이후 캡처와 입력 좌표는 현재 활성 창을 기준으로 합니다.
-        /// @return 영역을 얻으면 true, 창이 최소화되거나 이동했거나 유효하지 않으면 false
+        ///     Windows에서 소유 창 추적 중에는 본창과 덮개 창의 크기가 그대로이면 이동한 좌표를 갱신합니다.
+        ///     이때 이전 캡처의 입력 권한이 해제되므로 화면을 다시 캡처한 후 입력해야 합니다.
+        /// @return 영역을 얻으면 true, 창이 최소화되거나 허용 범위를 벗어났거나 유효하지 않으면 false
         static bool GetProgramBounds(ublock window, rect128& rect, rect128* overlay = nullptr, rect128* popup = nullptr, bool* closed = nullptr, sint32* popupDepth = nullptr, bool* minimized = nullptr, bool* maximized = nullptr);
 
         /// @brief 입력을 받지 않는 사각형과 타원 외곽선을 독립된 레이어에 표시하거나 지웁니다. 창을 소유한 스레드에서 호출합니다.
