@@ -190,6 +190,14 @@
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
         }
 
+        void Platform::SetWindowIdentity(chars, chars)
+        {
+        }
+
+        void Platform::SetWindowIdentity(chars, chars, id_bitmap_read)
+        {
+        }
+
         h_view Platform::SetWindowView(chars viewclass)
         {
             BOSS_ASSERT("호출시점이 적절하지 않습니다", g_data && g_window);
@@ -730,6 +738,10 @@
             return String();
         }
 
+        void Platform::Utility::PrepareShortcutIcon(chars)
+        {
+        }
+
         bool Platform::Utility::CreateDesktopShortcut(chars title, chars key, chars value, chars iconasset, chars extrakey, chars extravalue)
         {
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
@@ -779,6 +791,13 @@
         {
             BOSS_ASSERT("This is blank platform. You can use BOSS_PLATFORM_XXX.", false);
             return nullptr;
+        }
+
+        void Platform::Utility::SendWebLaunchAck(chars pageurl, chars elementid, chars value)
+        {
+            (void) pageurl;
+            (void) elementid;
+            (void) value;
         }
 
         sint32 Platform::Utility::GetScreenID(const point64& pos)

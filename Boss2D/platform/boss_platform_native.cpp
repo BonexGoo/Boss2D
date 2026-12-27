@@ -215,6 +215,14 @@
             BOSS_ASSERT("Further development is needed.", false);
         }
 
+        void Platform::SetWindowIdentity(chars, chars)
+        {
+        }
+
+        void Platform::SetWindowIdentity(chars, chars, id_bitmap_read)
+        {
+        }
+
         h_view Platform::SetWindowView(chars viewclass)
         {
             if(g_view)
@@ -758,6 +766,10 @@
             return String();
         }
 
+        void Platform::Utility::PrepareShortcutIcon(chars)
+        {
+        }
+
         bool Platform::Utility::CreateDesktopShortcut(chars title, chars key, chars value, chars iconasset, chars extrakey, chars extravalue)
         {
             BOSS_ASSERT("Further development is needed.", false);
@@ -807,6 +819,13 @@
         {
             BOSS_ASSERT("Further development is needed.", false);
             return nullptr;
+        }
+
+        void Platform::Utility::SendWebLaunchAck(chars pageurl, chars elementid, chars value)
+        {
+            (void) pageurl;
+            (void) elementid;
+            (void) value;
         }
 
         sint32 Platform::Utility::GetScreenID(const point64& pos)

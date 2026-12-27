@@ -86,6 +86,18 @@ public:
     /// @param name : 윈도우이름
     static void SetWindowName(chars name);
 
+    /// @brief 메인 창 제목과 아이콘을 설정한다. GUI 스레드에서 호출한다.
+    /// @param title : 표시할 전체 창 제목(UTF-8)
+    /// @param iconasset : PNG 어셋 경로. nullptr은 아이콘 유지, 빈 문자열은 초기 아이콘 복원
+    /// @details 앱 아이콘을 읽지 못하면 초기 아이콘으로 복원한다.
+    static void SetWindowIdentity(chars title, chars iconasset);
+
+    /// @brief 현재 화면의 아이콘을 재사용해 메인 창 제목과 아이콘을 설정한다.
+    /// @param title : 표시할 전체 창 제목(UTF-8)
+    /// @param iconasset : 앱 아이콘의 식별 경로. Windows는 준비된 바로가기 아이콘을 먼저 사용한다.
+    /// @param iconbitmap : 앱 목록의 32비트 비트맵. 호출 중에만 유효하며 소유권은 호출자에게 있다.
+    static void SetWindowIdentity(chars title, chars iconasset, id_bitmap_read iconbitmap);
+
     /// @brief 윈도우뷰 설정
     /// @param viewclass : 로드할 뷰클래스(BOSS_DECLARE_VIEW로 선언, nullptr일 경우 _default_view_)
     /// @return 뷰핸들
@@ -529,6 +541,11 @@ public:
         /// @return 지정한 이름에 해당하는 값(예: "robo", 없으면 빈 문자열)
         static String GetLaunchParameter(chars name);
 
+        /// @brief 사이트 아이콘을 읽은 직후 창과 바로가기에서 공유할 아이콘을 준비한다.
+        /// @param iconasset : 로드에 성공한 아이콘의 PNG 에셋 경로
+        /// @details GUI 스레드에서 호출한다. 창을 변경하거나 바탕화면 바로가기를 만들지 않는다.
+        static void PrepareShortcutIcon(chars iconasset);
+
         /// @brief Windows 바탕화면에 지정한 인수로 현재 프로그램을 실행하는 바로가기를 생성
         /// @param title : 바탕화면에 표시할 바로가기 이름(.lnk 확장자 제외, 예: "TCafe")
         /// @param key : 실행 인수의 이름(앞의 하이픈 제외, 예: "app")
@@ -541,7 +558,7 @@ public:
 
         /// @brief 웹 문서의 제목과 바로가기용 아이콘을 설정
         /// @param title : 브라우저 탭에 표시할 제목(예: "TCafe")
-        /// @param iconasset : 파비콘과 홈 화면 아이콘으로 사용할 PNG 에셋의 경로(예: "image/icon/tcafe.png")
+        /// @param iconasset : 파비콘과 홈 화면 아이콘용 PNG 어셋 경로. nullptr은 유지, 빈 문자열은 초기 아이콘 복원
         static void SetWebAppIdentity(chars title, chars iconasset);
 
         /// @brief 현재 웹 페이지의 기준 URL을 조회
@@ -566,17 +583,17 @@ public:
         /// @return 안내 대화상자 표시 성공여부
         static bool ShowWebShortcutDialog(chars key, chars value, chars title, chars help, chars openlabel, chars closelabel, chars extrakey = nullptr, chars extravalue = nullptr);
 
-        /// @brief URL스키마의 내용을 체크
-        /// @param schema : URL스키마(예: http, https, mailto)
-        /// @param comparepath : 비교할 패스(comparepath의 길이까지만 비교)
-        /// @return 성공여부
+        /// @brief Windows URL스키마에 등록된 실행경로를 확인
+        /// @param schema : 콜론을 제외한 URL스키마 이름(예: "zayapp")
+        /// @param comparepath : 비교할 경로(지정한 길이까지만 비교, 빈 문자열이면 실행명령의 존재만 확인)
+        /// @return 등록된 실행경로가 일치하면 true
         static bool TestUrlSchema(chars schema, chars comparepath);
 
-        /// @brief 프로그램을 OS에 URL스키마로 등록
-        /// @param schema : URL스키마(예: http, https, mailto)
-        /// @param exepath : 레지스트리에 기록할 실행파일의 경로(생략시 레지스트리에 URL스키마의 존재유무만 확인)
-        /// @param forcewrite : 무조건 기록
-        /// @return 성공여부
+        /// @brief 현재 Windows 사용자의 URL스키마를 등록하거나 변경된 실행경로를 갱신
+        /// @param schema : 콜론을 제외한 URL스키마 이름(예: "zayapp")
+        /// @param exepath : 실행파일의 전체 경로(예: GetProgramPath(), nullptr 또는 빈 문자열이면 등록 여부만 확인)
+        /// @param forcewrite : 동일한 등록 내용도 다시 기록할지 여부
+        /// @return 등록 내용 확인 또는 갱신 성공여부
         static bool BindUrlSchema(chars schema, chars exepath, bool forcewrite = false);
 
         /// @brief 프로그램을 OS에 확장자연결로 등록
@@ -586,10 +603,16 @@ public:
         /// @return 성공여부
         static bool BindExtProgram(chars extname, chars programid, chars exepath);
 
-        /// @brief 프로그램에 해당 URL스키마와 함께 들어온 인수를 확인
-        /// @param schema : URL스키마(예: http, https, mailto)
-        /// @return 프로그램 URL스키마로 동작된 경우 인수반환(없으면 nullptr)
+        /// @brief BindUrlSchema로 등록한 명령행에서 URL스키마의 인수를 조회
+        /// @param schema : 콜론을 제외한 URL스키마 이름(예: "zayapp")
+        /// @return "schema:" 또는 "schema://" 뒤의 원본 문자열(디코딩하지 않으며 일치하지 않으면 빈 문자열)
         static chars GetArgumentForUrlSchema(chars schema);
+
+        /// @brief 웹에서 요청한 프로그램의 실행을 해당 문서에 비동기로 통지(Windows Qt6 UI Automation)
+        /// @param pageurl : 호출자가 허용한 원본 웹 주소 전체(쿼리 및 프래그먼트 포함)
+        /// @param elementid : 실행 확인 전용 입력란의 ID(영문 소문자 접두어_ack_32자리 소문자 16진수)
+        /// @param value : 해당 요청에만 유효한 확인값(별도 32자리 소문자 16진수)
+        static void SendWebLaunchAck(chars pageurl, chars elementid, chars value);
 
         /// @brief 위치에 따른 스크린ID 얻기
         /// @param pos : 윈도우좌표계 위치(px)

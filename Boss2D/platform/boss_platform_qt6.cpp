@@ -3,6 +3,10 @@
 
 #ifdef BOSS_PLATFORM_QT6
 
+    #include <QIcon>
+    #include <QImageReader>
+    #include <QVariant>
+
     #if !BOSS_WASM && QT_CONFIG(ssl)
         #include <QSslError>
     #endif
@@ -13,6 +17,28 @@
 
     #if BOSS_WINDOWS
         #include <windows.h>
+        #include <shellapi.h>
+        #include <shlobj.h>
+        #include <propsys.h>
+        #include <propkey.h>
+        #include <uiautomation.h>
+        #include <wrl/client.h>
+        #include <QDeadlineTimer>
+        #include <QRegularExpression>
+        #include <QScopeGuard>
+        #include <QSemaphore>
+        #include <QThreadPool>
+        #include <QUrl>
+        #include <QCache>
+        #include <QPlatformSurfaceEvent>
+        #include <QPointer>
+        #include <QWindow>
+        #ifdef _MSC_VER
+            #pragma comment(lib, "shell32.lib")
+            #pragma comment(lib, "ole32.lib")
+            #pragma comment(lib, "oleaut32.lib")
+            #pragma comment(lib, "uuid.lib")
+        #endif
     #elif BOSS_WASM
         #include <emscripten.h>
     #else
@@ -140,6 +166,7 @@
             });
 
             EM_JS(void, BossWasmSound_Play, (int id), {
+                if(typeof window !== 'undefined' && window['__bossWebPaused'] === true) return;
                 const S = Module.BossWasmSounds;
                 const a = S && S[id];
                 if(!a) return;
@@ -158,6 +185,7 @@
                 const S = Module.BossWasmSounds;
                 const a = S && S[id];
                 if(!a) return;
+                a.bossResumeOnShow = false;
 
                 try {
                     a.pause();
@@ -694,6 +722,51 @@
     char** g_argv = nullptr;
     static bool g_canPopupAssert = false;
 
+    #if BOSS_WASM
+        extern "C" EMSCRIPTEN_KEEPALIVE void OnWasmViewPause(int paused)
+        {
+            MainView* View = (g_window)? g_window->View() : nullptr;
+            if(View)
+                QMetaObject::invokeMethod(View, [View, paused](){View->SetWasmPaused(paused != 0);});
+        }
+
+        // 웹페이지가 명시적으로 참여한 경우에만 연결한다. 로딩 전에 도착한 정지 요청도 반영한다.
+        static void BindWasmViewPause()
+        {
+            const int Paused = MAIN_THREAD_EM_ASM_INT({
+                if(typeof window === 'undefined' || typeof window['__bossWebPaused'] !== 'boolean')
+                    return 0;
+                const setSoundPaused = function(paused) {
+                    const sounds = Module.BossWasmSounds;
+                    if(!sounds) return;
+                    for(const id of Object.keys(sounds)) {
+                        const a = sounds[id];
+                        if(paused) {
+                            if(!a.paused && !a.ended) {
+                                a.bossResumeOnShow = true;
+                                a.pause();
+                            }
+                        } else if(a.bossResumeOnShow) {
+                            a.bossResumeOnShow = false;
+                            const p = a.play();
+                            if(p && p.catch) p.catch(function(e) { console.warn('BossWasmSound resume:', e); });
+                        }
+                    }
+                };
+                Module.BossWasmViewPause = function(event) {
+                    if(typeof event.detail !== 'boolean') return;
+                    setSoundPaused(event.detail);
+                    Module._OnWasmViewPause(event.detail ? 1 : 0);
+                };
+                window.addEventListener('boss-web-pause', Module.BossWasmViewPause);
+                if(!window['__bossWebPaused']) return 0;
+                setSoundPaused(true);
+                return 1;
+            });
+            if(Paused) OnWasmViewPause(1);
+        }
+    #endif
+
 	#if BOSS_NEED_MAIN
         extern bool PlatformInit();
         extern void PlatformQuit();
@@ -701,6 +774,12 @@
 
         int main(int argc, char* argv[])
         {
+            #if BOSS_WINDOWS
+                // Qt가 실행 옵션을 처리하기 전에 URL스키마 호출에 추가된 인수를 거부한다.
+                if(1 < argc && QByteArray(argv[1]).startsWith("{urlschema:")
+                    && (argc != 3 || argv[2][0] == '-')) return 1;
+            #endif
+
             //#ifdef __EMSCRIPTEN__
             //    emscripten_set_main_loop(em_callback_func func, int fps, int simulate_infinite_loop);
             //#endif
@@ -731,6 +810,9 @@
                 if(PlatformInit())
                 {
                     mainWindow.SetInitedPlatform();
+                    #if BOSS_WASM
+                        BindWasmViewPause();
+                    #endif
                     if(mainWindow.FirstVisible())
                     {
                         #if BOSS_NEED_FULLSCREEN
@@ -742,6 +824,12 @@
 
                     #if BOSS_WASM
                         result = app.exec();
+                        MAIN_THREAD_EM_ASM({
+                            if(Module.BossWasmViewPause) {
+                                window.removeEventListener('boss-web-pause', Module.BossWasmViewPause);
+                                delete Module.BossWasmViewPause;
+                            }
+                        });
                     #else
                         try {result = app.exec();}
                         catch(QException& e)
@@ -999,14 +1087,16 @@
             return;
         }
         const QScopedValueRollback<bool> inFrame(mFrameInProgress, true);
-        if(mRequestedType == RT_GPU && RenderGpuFrame()) return;
-        if(mRequestedType == RT_GPU)
+        if(mRequestedType != RT_GPU || !RenderGpuFrame())
         {
-            qWarning("Boss2D: GPU frame unavailable, switching to CPU.");
-            mRequestedType = RT_CPU;
+            if(mRequestedType == RT_GPU)
+            {
+                qWarning("Boss2D: GPU frame unavailable, switching to CPU.");
+                mRequestedType = RT_CPU;
+            }
+            ReleaseGpuTarget();
+            if(!RenderFrame(this)) return;
         }
-        ReleaseGpuTarget();
-        RenderFrame(this);
     }
 
     bool MainView::RenderFrame(QPaintDevice* device)
@@ -1102,6 +1192,444 @@
         void Platform::SetWindowName(chars name)
         {
             g_window->setWindowTitle(QString::fromUtf8(name, -1));
+        }
+
+        #if !BOSS_WASM
+        static QImage ReadWindowIcon(chars path, QByteArray* shortcut = nullptr)
+        {
+            if(!path || !*path) return QImage();
+            // 앱사이트별 캐시와 임베디드 어셋을 동일하게 처리한다.
+            const auto file = Asset::OpenForRead(path);
+            if(!file) return QImage();
+            const sint32 size = Asset::Size(file);
+            QByteArray data;
+            if(0 < size && size <= 16 * 1024 * 1024)
+            {
+                data.resize(size);
+                if(Asset::Read(file, (uint08*) data.data(), size) != size) data.clear();
+            }
+            Asset::Close(file);
+            // 픽셀 데이터가 먼저 도착하더라도 PNG의 마지막 청크까지 기록되어야 완성본이다.
+            if(!data.contains("IEND\xae\x42\x60\x82")) return QImage();
+
+            QBuffer input(&data);
+            if(!input.open(QIODevice::ReadOnly)) return QImage();
+            QImageReader reader(&input, "PNG");
+            reader.setAutoDetectImageFormat(false);
+            const QSize dimensions = reader.size();
+            if(dimensions.isEmpty() || dimensions.width() > 4096 || dimensions.height() > 4096)
+                return QImage();
+            if(!shortcut && (dimensions.width() > 512 || dimensions.height() > 512))
+                reader.setScaledSize(dimensions.scaled(512, 512, Qt::KeepAspectRatio));
+            QImage image = reader.read();
+            if(!shortcut || image.isNull()) return image;
+
+            // 기존 바로가기가 참조하는 파일명을 유지한다. 256px 이하는 PNG 원본 그대로 사용한다.
+            if(image.width() <= 256 && image.height() <= 256)
+                *shortcut = data;
+            else
+            {
+                image = image.scaled(256, 256, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                QBuffer output(shortcut);
+                if(!output.open(QIODevice::WriteOnly) || !image.save(&output, "PNG")) return QImage();
+            }
+            return image;
+        }
+        #endif
+
+        #if BOSS_ANDROID && QT_CONFIG(future)
+        static QJniObject TaskBitmap(const QImage& image)
+        {
+            QByteArray png;
+            QBuffer output(&png);
+            if(image.isNull() || !output.open(QIODevice::WriteOnly) || !image.save(&output, "PNG"))
+                return QJniObject();
+            if(png.isEmpty()) return QJniObject();
+            QJniEnvironment env;
+            const jsize length = jsize(png.size());
+            const jbyteArray raw = env->NewByteArray(length);
+            if(env.checkAndClearExceptions() || !raw) return QJniObject();
+            env->SetByteArrayRegion(raw, 0, length, (const jbyte*) png.constData());
+            QJniObject result;
+            if(!env.checkAndClearExceptions())
+                result = QJniObject::callStaticObjectMethod("android/graphics/BitmapFactory",
+                    "decodeByteArray", "([BII)Landroid/graphics/Bitmap;", raw, jint(0), jint(length));
+            env->DeleteLocalRef(raw);
+            return result;
+        }
+
+        static void SetTaskIdentity(QWidget* window, const QString& title, const QImage* replacement)
+        {
+            // 최근 앱의 제목만 바뀔 때는 기존 비트맵을 그대로 사용한다.
+            if(replacement)
+                window->setProperty("_bossTaskBitmap", QVariant::fromValue(TaskBitmap(*replacement)));
+            const QJniObject bitmap = window->property("_bossTaskBitmap").value<QJniObject>();
+            using Android = QNativeInterface::QAndroidApplication;
+            Android::runOnAndroidMainThread([title, bitmap]()->QVariant
+            {
+                if(!Android::isActivityContext()) return QVariant();
+                QJniObject activity = Android::context();
+                if(!activity.isValid()) return QVariant();
+                const auto label = QJniObject::fromString(title);
+                activity.callMethod<void>("setTitle", "(Ljava/lang/CharSequence;)V", label.object<jstring>());
+                // API 21+의 Bitmap 생성자는 패키지 리소스 ID가 없는 앱사이트 아이콘도 받는다.
+                const QJniObject task("android/app/ActivityManager$TaskDescription",
+                    "(Ljava/lang/String;Landroid/graphics/Bitmap;)V", label.object<jstring>(),
+                    bitmap.isValid()? bitmap.object() : nullptr);
+                if(task.isValid()) activity.callMethod<void>("setTaskDescription",
+                    "(Landroid/app/ActivityManager$TaskDescription;)V", task.object());
+                return QVariant();
+            });
+        }
+        #endif
+
+        #if BOSS_WINDOWS
+        // 앱 아이콘을 적용하기 전에 메인 창의 원래 아이콘을 Qt 소유의 픽셀로 보존한다.
+        static QIcon WindowsHomeIcon(QWidget* window)
+        {
+            QIcon icon = window->windowIcon();
+            if(icon.isNull() && window->windowHandle())
+                icon = window->windowHandle()->icon();
+            if(!icon.isNull()) return icon;
+
+            const auto addIcon = [&icon](HICON handle)
+            {
+                if(!handle) return;
+                const QImage image = QImage::fromHICON(handle);
+                if(!image.isNull()) icon.addPixmap(QPixmap::fromImage(image));
+            };
+
+            // EXE의 .rc 아이콘만 표시된 상태에서는 Qt의 windowIcon()이 비어 있을 수 있다.
+            const QString path = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+            HICON largeIcon = nullptr, smallIcon = nullptr;
+            if(!path.isEmpty())
+                ::ExtractIconExW(reinterpret_cast<LPCWSTR>(path.utf16()), 0, &largeIcon, &smallIcon, 1);
+            addIcon(largeIcon);
+            addIcon(smallIcon);
+            if(largeIcon) ::DestroyIcon(largeIcon);
+            if(smallIcon && smallIcon != largeIcon) ::DestroyIcon(smallIcon);
+
+            // EXE에 아이콘이 없을 때 기존 HWND 또는 클래스의 아이콘을 복사한다.
+            // 조회한 핸들은 창이 소유한다. 단독 실행 중에는 HWND를 강제로 만들지 않는다.
+            const HWND hwnd = reinterpret_cast<HWND>(window->internalWinId());
+            if(icon.isNull() && hwnd)
+            {
+                addIcon(reinterpret_cast<HICON>(::SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0)));
+                addIcon(reinterpret_cast<HICON>(::SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0)));
+                if(icon.isNull())
+                {
+                    addIcon(reinterpret_cast<HICON>(::GetClassLongPtrW(hwnd, GCLP_HICON)));
+                    addIcon(reinterpret_cast<HICON>(::GetClassLongPtrW(hwnd, GCLP_HICONSM)));
+                }
+            }
+            return icon;
+        }
+
+        static QImage CopyWindowIcon(id_bitmap_read bitmap);
+
+        // 하나의 ICO를 바탕화면과 작업표시줄이 공유한다. 창에도 같은 PNG의 디코딩 결과를 사용한다.
+        struct WindowsShortcutIcon
+        {
+            QImage image;
+            QString path;
+            qint64 size;
+        };
+
+        static const WindowsShortcutIcon* ShortcutIcon(chars asset, bool reload = false)
+        {
+            if(!asset || !*asset) return nullptr;
+            static QCache<QByteArray, WindowsShortcutIcon> icons(8192); // 최대 8 MiB, 비용 단위 KiB
+            const QByteArray key = QByteArray(Asset::GetWebCachePrefix()) + '\0' + asset;
+            if(!reload)
+            {
+                if(const auto cached = icons.object(key))
+                {
+                    if(QFileInfo(cached->path).size() == cached->size) return cached;
+                }
+            }
+
+            // R 캐시가 비워져 같은 사이트를 다시 열면 PNG 내용이 바뀌었을 수 있다.
+            icons.remove(key);
+            QByteArray png;
+            const QImage image = ReadWindowIcon(asset, &png);
+            if(image.isNull()) return nullptr;
+            const String path = PlatformImpl::Wrap::Utility_PrepareShortcutIcon((bytes) png.constData(), png.size());
+            if(!path.Length()) return nullptr;
+            const auto icon = new WindowsShortcutIcon{image, QString::fromUtf8((chars) path), 22 + png.size()};
+            return icons.insert(key, icon, int((image.sizeInBytes() + 1023) / 1024))? icon : nullptr;
+        }
+
+        // Qt가 갱신하는 창 아이콘과 별도로 Explorer는 작업표시줄 그룹의 아이콘을 보관한다.
+        // 현재 메인 창에만 그룹 ID와 ICO를 지정하고 홈 또는 HWND 해제 시 원래 속성을 복구한다.
+        class WindowsTaskbarIcon final : public QObject
+        {
+        public:
+            explicit WindowsTaskbarIcon(QWidget* window)
+                : QObject(window), mWindow(window), mHome(WindowsHomeIcon(window))
+            {
+                window->installEventFilter(this);
+            }
+
+            ~WindowsTaskbarIcon() override {restore();}
+
+            void set(chars asset, id_bitmap_read bitmap)
+            {
+                // 제목만 바뀌면 이 함수에 들어오지 않는다.
+                ++mRevision;
+                mAsset = asset;
+                mSite = Asset::GetWebCachePrefix();
+                mId.clear();
+                mResource.clear();
+                if(!mAsset.isEmpty())
+                {
+                    if(const auto icon = ShortcutIcon(asset))
+                    {
+                        // Qt의 아이콘 변경 이벤트가 처리되기 전에 캐시에서 필요한 값만 복사한다.
+                        const QImage image = icon->image;
+                        mResource = icon->path + ",0";
+                        showIcon(image);
+                        return;
+                    }
+                    // 파일 저장 실패나 메모리 전용 이미지인 경우에도 창 아이콘은 표시한다.
+                    const QImage supplied = CopyWindowIcon(bitmap);
+                    if(!supplied.isNull())
+                    {
+                        restore();
+                        mWindow->setWindowIcon(QIcon(QPixmap::fromImage(supplied)));
+                        return;
+                    }
+                }
+
+                mWindow->setWindowIcon(mHome);
+                restore();
+                if(!mAsset.isEmpty()) BOSS_TRACE("[WindowIcon] PNG unavailable: %s", mAsset.constData());
+            }
+
+        private:
+            // WM_GETICON은 Qt가 소유한 핸들을 돌려준다. 직접 해제하지 않는다.
+            static QPair<HICON, HICON> nativeIcons(HWND hwnd)
+            {
+                if(!hwnd) return {};
+                return {reinterpret_cast<HICON>(::SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0)),
+                    reinterpret_cast<HICON>(::SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0))};
+            }
+
+            void showIcon(const QImage& image)
+            {
+                const QByteArray key = QCoreApplication::applicationFilePath().toUtf8()
+                    + '\0' + mSite + '\0' + mAsset;
+                mId = "Boss2D.App." + QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex());
+                const quint64 revision = mRevision;
+                mWindow->setWindowIcon(QIcon(QPixmap::fromImage(image)));
+                if(revision != mRevision) return;
+                // 앱 선택 시점에 기존 그룹에서 새 그룹으로 바로 전환한다.
+                if(mWindow->isVisible()) publish(true);
+                else restore();
+            }
+
+            void publish(bool visibleSwitch)
+            {
+                const HWND hwnd = reinterpret_cast<HWND>(mWindow->internalWinId());
+                if(!hwnd || mId.isEmpty() || mSite != Asset::GetWebCachePrefix()) return;
+                const quint64 revision = mRevision;
+                const auto published = mPublished.object(mId);
+                const bool first = !published || *published != mResource;
+                if(visibleSwitch && first)
+                {
+                    // 최초 전환은 Qt가 설정한 두 아이콘을 즉시 통지한 후 ICO 경로와 그룹 ID를 등록한다.
+                    const auto icons = nativeIcons(hwnd);
+                    if(icons.first)
+                        ::SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icons.first));
+                    if(revision != mRevision || hwnd != reinterpret_cast<HWND>(mWindow->internalWinId())) return;
+                    if(icons.second)
+                        ::SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icons.second));
+                    if(revision != mRevision || hwnd != reinterpret_cast<HWND>(mWindow->internalWinId())) return;
+                }
+                const bool ready = apply();
+                if(revision != mRevision || hwnd != reinterpret_cast<HWND>(mWindow->internalWinId())) return;
+                if(!ready) mPublished.remove(mId);
+                else if(first) mPublished.insert(mId, new QString(mResource));
+            }
+
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                // 단독 실행의 초기 설정은 HWND가 생기기 전에 들어올 수 있다.
+                if(watched == mWindow && event->type() == QEvent::WinIdChange)
+                {
+                    mPublished.clear();
+                    restore();
+                    if(mWindow->isVisible()) publish(true);
+                }
+                // 단독 실행은 창이 보이기 전에 한 번만 등록한다.
+                else if(watched == mWindow && event->type() == QEvent::Show && !event->spontaneous() && !mStore)
+                    publish(false);
+                else if(event->type() == QEvent::PlatformSurface &&
+                    static_cast<QPlatformSurfaceEvent*>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
+                    restore();
+                return false;
+            }
+
+            bool matches(const PROPERTYKEY& key, const QString& expected) const
+            {
+                PROPVARIANT value = {};
+                const auto status = mStore->GetValue(key, &value);
+                const bool same = SUCCEEDED(status) && value.vt == VT_LPWSTR && value.pwszVal
+                    && expected == QString::fromUtf16(reinterpret_cast<const char16_t*>(value.pwszVal));
+                ::PropVariantClear(&value);
+                return same;
+            }
+
+            bool apply()
+            {
+                if(mId.isEmpty()) {restore(); return false;}
+                const HWND hwnd = reinterpret_cast<HWND>(mWindow->internalWinId());
+                if(!hwnd) return false;
+                if(!mStore)
+                {
+                    if(mWindow->windowHandle()) mWindow->windowHandle()->installEventFilter(this);
+                    auto result = ::SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&mStore));
+                    if(SUCCEEDED(result)) result = mStore->GetValue(PKEY_AppUserModel_ID, &mOriginalId);
+                    if(SUCCEEDED(result)) result = mStore->GetValue(PKEY_AppUserModel_RelaunchIconResource, &mOriginalResource);
+                    if(FAILED(result))
+                    {
+                        BOSS_TRACE("[WindowIcon] Read taskbar properties failed: 0x%08lX", (unsigned long) result);
+                        if(mStore) release();
+                        return false;
+                    }
+                }
+
+                const auto put = [this](const PROPERTYKEY& key, QString& text)
+                {
+                    PROPVARIANT value = {};
+                    if(!text.isEmpty())
+                    {
+                        value.vt = VT_LPWSTR;
+                        value.pwszVal = reinterpret_cast<LPWSTR>(text.data());
+                    }
+                    return mStore->SetValue(key, value);
+                };
+                // Explorer는 ID가 바뀌면 해당 그룹을 다시 결정하므로 아이콘을 먼저 지정한다.
+                auto result = put(PKEY_AppUserModel_RelaunchIconResource, mResource);
+                if(SUCCEEDED(result)) result = put(PKEY_AppUserModel_ID, mId);
+                if(FAILED(result))
+                {
+                    BOSS_TRACE("[WindowIcon] Set taskbar properties failed: 0x%08lX", (unsigned long) result);
+                    restore();
+                    return false;
+                }
+
+                // 실제 HWND의 큰/작은 아이콘과 속성 저장소의 기록을 각각 확인한다.
+                const auto icons = nativeIcons(hwnd);
+                const bool ico = matches(PKEY_AppUserModel_RelaunchIconResource, mResource);
+                const bool group = matches(PKEY_AppUserModel_ID, mId);
+                BOSS_TRACE("[WindowIcon] Publish %s: small=%p big=%p ico=%d group=%d",
+                    mAsset.constData(), (void*) icons.first, (void*) icons.second, int(ico), int(group));
+                return icons.first && icons.second && ico && group;
+            }
+
+            void restore()
+            {
+                if(!mStore) return;
+                mStore->SetValue(PKEY_AppUserModel_RelaunchIconResource, mOriginalResource);
+                mStore->SetValue(PKEY_AppUserModel_ID, mOriginalId);
+                release();
+            }
+
+            void release()
+            {
+                ::PropVariantClear(&mOriginalResource);
+                ::PropVariantClear(&mOriginalId);
+                mStore->Release();
+                mStore = nullptr;
+            }
+
+            QWidget* const mWindow;
+            const QIcon mHome;
+            QByteArray mAsset, mSite;
+            QCache<QString, QString> mPublished; // 현재 HWND에 등록을 마친 앱 그룹별 ICO 경로
+            quint64 mRevision = 0;
+            QString mId, mResource;
+            IPropertyStore* mStore = nullptr;
+            PROPVARIANT mOriginalId = {}, mOriginalResource = {};
+        };
+
+        static QPointer<WindowsTaskbarIcon> g_taskbarIcon;
+        #endif
+
+        // BOSS의 BGRA 비트맵은 행이 아래에서 위로 저장된다. 반전하면서 Qt 소유로 복사한다.
+        static QImage CopyWindowIcon(id_bitmap_read bitmap)
+        {
+            if(!bitmap || Bmp::GetBitCount(bitmap) != 32) return {};
+            const int w = Bmp::GetWidth(bitmap), h = Bmp::GetHeight(bitmap);
+            if(w <= 0 || h <= 0 || w > 4096 || h > 4096) return {};
+            const QImage source(Bmp::GetBits(bitmap), w, h, w * 4, QImage::Format_ARGB32);
+            QImage image = source.mirrored(false, true);
+            if(w > 512 || h > 512)
+                image = image.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            return image;
+        }
+
+        #if BOSS_WASM
+        static void SetWebWindowIcon(chars title, chars iconasset, const QImage& supplied);
+        #endif
+
+        void Platform::SetWindowIdentity(chars title, chars iconasset)
+        {
+            SetWindowIdentity(title, iconasset, nullptr);
+        }
+
+        void Platform::SetWindowIdentity(chars title, chars iconasset, id_bitmap_read iconbitmap)
+        {
+            QWidget* window = g_window;
+            if(!window || !title) return;
+            const QString name = QString::fromUtf8(title);
+            #if BOSS_WINDOWS
+                if(iconasset)
+                {
+                    if(!g_taskbarIcon && *iconasset) g_taskbarIcon = new WindowsTaskbarIcon(window);
+                    if(g_taskbarIcon) g_taskbarIcon->set(iconasset, iconbitmap);
+                }
+            #else
+                const QImage supplied = (iconasset && *iconasset)? CopyWindowIcon(iconbitmap) : QImage();
+            #endif
+            // Windows에서는 이전 앱의 아이콘과 그룹을 정리한 뒤 새 제목을 표시한다.
+            window->setWindowTitle(name);
+            #if BOSS_WASM
+                SetWebWindowIcon(title, iconasset, supplied);
+            #elif !BOSS_WINDOWS
+                const QImage image = supplied.isNull()? ReadWindowIcon(iconasset) : supplied;
+                #if BOSS_ANDROID && QT_CONFIG(future)
+                    SetTaskIdentity(window, name, iconasset? &image : nullptr);
+                #endif
+                if(!iconasset) return;
+
+                // 상속받은 아이콘도 빈 QIcon으로 바꾸면 사라질 수 있어 처음 표시된 아이콘을 보관한다.
+                const char* key = "_bossHomeWindowIcon";
+                const QVariant home = window->property(key);
+                if(image.isNull())
+                {
+                    if(!home.isValid()) return;
+                    #if BOSS_MAC_OSX
+                        QGuiApplication::setWindowIcon(window->property("_bossHomeDockIcon").value<QIcon>());
+                        window->setProperty("_bossHomeDockIcon", QVariant());
+                    #endif
+                    window->setWindowIcon(home.value<QIcon>());
+                    window->setProperty(key, QVariant());
+                    return;
+                }
+                if(!home.isValid())
+                {
+                    window->setProperty(key, QVariant::fromValue(window->windowIcon()));
+                    #if BOSS_MAC_OSX
+                        window->setProperty("_bossHomeDockIcon", QVariant::fromValue(QGuiApplication::windowIcon()));
+                    #endif
+                }
+                const QIcon icon(QPixmap::fromImage(image));
+                #if BOSS_MAC_OSX
+                    QGuiApplication::setWindowIcon(icon);
+                #endif
+                window->setWindowIcon(icon);
+            #endif
         }
 
         h_view Platform::SetWindowView(chars viewclass)
@@ -1739,11 +2267,20 @@
             #endif
         }
 
+        void Platform::Utility::PrepareShortcutIcon(chars iconasset)
+        {
+            #if BOSS_WINDOWS
+                ShortcutIcon(iconasset, true);
+            #endif
+        }
+
         bool Platform::Utility::CreateDesktopShortcut(chars title, chars key, chars value, chars iconasset, chars extrakey, chars extravalue)
         {
             #if BOSS_WINDOWS
-                const QByteArray png = ReadShortcutPng(iconasset, 256);
-                return PlatformImpl::Wrap::Utility_CreateDesktopShortcut(title, key, value, (bytes) png.constData(), png.size(), extrakey, extravalue);
+                const auto icon = ShortcutIcon(iconasset);
+                if(!icon) return false;
+                const QByteArray path = icon->path.toUtf8();
+                return PlatformImpl::Wrap::Utility_CreateDesktopShortcut(title, key, value, path.constData(), extrakey, extravalue);
             #else
                 return false;
             #endif
@@ -1752,27 +2289,61 @@
         void Platform::Utility::SetWebAppIdentity(chars title, chars iconasset)
         {
             #if BOSS_WASM
-                const QByteArray png = ReadShortcutPng(iconasset, 512).toBase64();
-                MAIN_THREAD_EM_ASM({
-                    if(typeof document === 'undefined') return;
-                    document.title = UTF8ToString($0);
-                    const data = UTF8ToString($1);
-                    if(!data) return;
-                    const href = 'data:image/png;base64,' + data;
-                    for(const rel of ['icon', 'apple-touch-icon']) {
-                        let link = document.head.querySelector('link[rel="' + rel + '"]');
-                        if(!link) {
-                            link = document.createElement('link');
-                            link.rel = rel;
-                            document.head.appendChild(link);
-                        }
-                        link.href = href;
-                        link.type = 'image/png';
-                        link.removeAttribute('sizes');
-                    }
-                }, title, png.constData());
+                SetWebWindowIcon(title, iconasset, QImage());
             #endif
         }
+
+        #if BOSS_WASM
+        static void SetWebWindowIcon(chars title, chars iconasset, const QImage& supplied)
+        {
+                if(!title) return;
+                QByteArray data;
+                if(supplied.isNull()) data = ReadShortcutPng(iconasset, 512);
+                else
+                {
+                    QBuffer buffer(&data);
+                    if(!buffer.open(QIODevice::WriteOnly) || !supplied.save(&buffer, "PNG")) data.clear();
+                }
+                const QByteArray png = data.toBase64();
+                MAIN_THREAD_EM_ASM({
+                    if(typeof document === "undefined") return;
+                    document.title = UTF8ToString($0);
+                    if(!$2 || !document.head) return;
+                    const data = UTF8ToString($1);
+                    const head = document.head;
+                    // 홈으로 돌아갈 때 원래의 링크와 아이콘별 속성을 복원한다.
+                    let state = Module["bossWindowIcons"];
+                    if(!data) {
+                        if(state) {
+                            for(const link of state.active) link.remove();
+                            for(const entry of state.saved) entry.marker.replaceWith(entry.link);
+                            delete Module["bossWindowIcons"];
+                        }
+                        return;
+                    }
+                    if(!state) {
+                        state = Module["bossWindowIcons"] = {};
+                        state.saved = [];
+                        state.active = [];
+                        for(const link of head.querySelectorAll('link[rel~="icon" i],link[rel~="apple-touch-icon" i]')) {
+                            const marker = document.createComment("boss-icon");
+                            link.replaceWith(marker);
+                            state.saved.push({marker:marker,link:link});
+                        }
+                        for(const rel of ["icon", "apple-touch-icon"]) {
+                            const link = document.createElement("link");
+                            link.rel = rel;
+                            link.type = "image/png";
+                            state.active.push(link);
+                        }
+                    }
+                    for(const link of state.active) {
+                        link.href = "data:image/png;base64," + data;
+                        if(!link.parentNode) head.appendChild(link);
+                    }
+                }, title, png.constData(), int(iconasset != nullptr));
+        }
+        #endif
 
         String Platform::Utility::GetThisWebPageUrl()
         {
@@ -1840,52 +2411,61 @@
 
         bool Platform::Utility::TestUrlSchema(chars schema, chars comparepath)
         {
-            QSettings Settings((chars) String::Format("HKEY_CLASSES_ROOT\\%s", schema), QSettings::NativeFormat);
-            String ComparePath = comparepath;
-            ComparePath.Replace('/', '\\');
+            #if BOSS_WINDOWS
+                QUrl Scheme;
+                Scheme.setScheme(QString::fromUtf8(schema));
+                if(Scheme.scheme().isEmpty()) return false;
 
-            String OldValue = Settings.value("shell/open/command/Default").toString().toUtf8().constData();
-            if(!String::CompareNoCase(((chars) OldValue) + 1, ComparePath, ComparePath.Length()))
-                return true;
-            return false;
+                // 조회는 사용자별 등록과 시스템 등록을 합친 경로에서 한다.
+                QSettings Settings("HKEY_CLASSES_ROOT", QSettings::NativeFormat);
+                QString Command = Settings.value(Scheme.scheme() + "/shell/open/command/Default").toString();
+                if(Command.startsWith('"')) Command.remove(0, 1);
+                const QString ComparePath = QDir::toNativeSeparators(QString::fromUtf8(comparepath));
+                return !Command.isEmpty() && Command.startsWith(ComparePath, Qt::CaseInsensitive);
+            #else
+                return false;
+            #endif
         }
 
         bool Platform::Utility::BindUrlSchema(chars schema, chars exepath, bool forcewrite)
         {
-            QSettings Settings((chars) String::Format("HKEY_CLASSES_ROOT\\%s", schema), QSettings::NativeFormat);
-            String ExePath = exepath;
-            ExePath.Replace('/', '\\');
+            #if BOSS_WINDOWS
+                if(!exepath || !*exepath) return TestUrlSchema(schema, "");
+                const QString Name = QString::fromUtf8(schema);
+                QUrl Scheme;
+                Scheme.setScheme(Name);
+                if(Scheme.scheme().isEmpty()) return false;
+                const QString Path = QDir::toNativeSeparators(QString::fromUtf8(exepath));
+                if(Path.contains('"') || Path.contains('\r') || Path.contains('\n')) return false;
 
-            if(!forcewrite)
-            {
-                String OldValue = Settings.value("shell/open/command/Default").toString().toUtf8().constData();
-                if(ExePath.Length() == 0)
-                    return (0 < OldValue.Length());
-                else if(!String::CompareNoCase(((chars) OldValue) + 1, ExePath, ExePath.Length()))
-                    return true;
-            }
+                // 현재 사용자에게만 등록한다. 실행파일이 이동했거나 명령행 형식이 바뀐 경우에도 갱신한다.
+                QSettings Settings("HKEY_CURRENT_USER\\Software\\Classes\\" + Name, QSettings::NativeFormat);
+                const QString Title = "URL:" + Name;
+                const QString Icon = "\"" + Path + "\",0";
+                const QString Command = "\"" + Path + "\" {urlschema:" + Name + "} \"%1\"";
+                const auto IsRegistered = [&]()->bool
+                {
+                    return Settings.value("Default").toString() == Title
+                        && Settings.contains("URL Protocol")
+                        && Settings.value("DefaultIcon/Default").toString() == Icon
+                        && Settings.value("shell/Default").toString() == "open"
+                        && Settings.value("shell/open/command/Default").toString() == Command;
+                };
+                if(!forcewrite && IsRegistered()) return true;
+                if(!Settings.isWritable()) return false;
 
-            // 관리자권한이 없으면 실패
-            if(!Settings.isWritable())
-                return false;
-
-            if(0 < ExePath.Length())
-            {
-                Settings.setValue("Default", (chars) String::Format("URL:%s", schema));
+                Settings.setValue("Default", Title);
+                Settings.setValue("DefaultIcon/Default", Icon);
+                Settings.setValue("shell/Default", "open");
+                Settings.setValue("shell/open/command/Default", Command);
                 Settings.setValue("URL Protocol", "");
-                Settings.beginGroup("DefaultIcon");
-                    Settings.setValue("Default", (chars) ("\"" + ExePath + ",1\""));
-                Settings.endGroup();
-                Settings.beginGroup("shell");
-                    Settings.setValue("Default", "open");
-                    Settings.beginGroup("open");
-                        Settings.beginGroup("command");
-                            Settings.setValue("Default", (chars) ("\"" + ExePath + "\" {urlschema:" + schema + "} \"%1\""));
-                        Settings.endGroup();
-                    Settings.endGroup();
-                Settings.endGroup();
-            }
-            return true;
+                Settings.sync();
+                if(Settings.status() != QSettings::NoError || !IsRegistered()) return false;
+                ::SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+                return true;
+            #else
+                return false;
+            #endif
         }
 
         bool Platform::Utility::BindExtProgram(chars extname, chars programid, chars exepath)
@@ -1916,10 +2496,172 @@
 
         chars Platform::Utility::GetArgumentForUrlSchema(chars schema)
         {
+            if(!schema || !*schema || g_argc != 3 || !g_argv || !g_argv[1] || !g_argv[2]) return "";
             const String SchemaToken = String::Format("{urlschema:%s}", schema);
-            if(g_argc == 3 && !String::Compare(g_argv[1], SchemaToken))
-                return g_argv[2] + boss_strlen(schema) + 3; // schema + "://"
-            return "";
+            if(String::Compare(g_argv[1], SchemaToken)) return "";
+            const sint32 Length = boss_strlen(schema);
+            if(boss_strlen(g_argv[2]) <= Length || g_argv[2][Length] != ':'
+                || String::CompareNoCase(g_argv[2], schema, Length)) return "";
+
+            // 기존 schema:// 형식과 schema: 형식을 모두 지원한다.
+            chars Value = g_argv[2] + Length + 1;
+            return (Value[0] == '/' && Value[1] == '/')? Value + 2 : Value;
+        }
+
+        #if BOSS_WINDOWS
+        // Chromium은 최초 접근 시 접근성 트리를 비동기로 구성하기도 한다.
+        // 변경 통지만 받아 같은 MTA 작업에서 다시 검색한다. 콜백에서는 화면을 조작하지 않는다.
+        class WebAckTreeChange final : public IUIAutomationStructureChangedEventHandler
+        {
+        public:
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override
+            {
+                if(!out) return E_POINTER;
+                *out = nullptr;
+                if(iid != __uuidof(IUnknown) && iid != __uuidof(IUIAutomationStructureChangedEventHandler))
+                    return E_NOINTERFACE;
+                *out = static_cast<IUIAutomationStructureChangedEventHandler*>(this);
+                AddRef();
+                return S_OK;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override {return ::InterlockedIncrement(&mRefs);}
+            ULONG STDMETHODCALLTYPE Release() override
+            {
+                const ULONG count = ::InterlockedDecrement(&mRefs);
+                if(!count) delete this;
+                return count;
+            }
+            HRESULT STDMETHODCALLTYPE HandleStructureChangedEvent(IUIAutomationElement*, StructureChangeType, SAFEARRAY*) override
+            {
+                if(!mChanged.available()) mChanged.release();
+                return S_OK;
+            }
+            QSemaphore mChanged;
+
+        private:
+            LONG mRefs {1};
+        };
+
+        // 입력란에서 가장 가까운 웹 문서의 실제 URL을 확인한다. 주소창, 창 제목, 다른 입력값은 읽지 않는다.
+        static bool IsWebAckDocument(IUIAutomationTreeWalker* documents, IUIAutomationElement* field, const QString& url)
+        {
+            using Microsoft::WRL::ComPtr;
+            ComPtr<IUIAutomationElement> document, outer;
+            if(FAILED(documents->NormalizeElement(field, &document)) || !document) return false;
+            CONTROLTYPEID type = 0;
+            if(FAILED(document->get_CurrentControlType(&type)) || type != UIA_DocumentControlTypeId) return false;
+            if(FAILED(documents->GetParentElement(document.Get(), &outer))) return false;
+            if(outer && (FAILED(outer->get_CurrentControlType(&type)) || type == UIA_DocumentControlTypeId)) return false;
+            ComPtr<IUIAutomationValuePattern> location;
+            if(FAILED(document->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(location.GetAddressOf()))) || !location)
+                return false;
+            BSTR address = nullptr;
+            const HRESULT result = location->get_CurrentValue(&address);
+            const bool match = SUCCEEDED(result) && address && url == QString::fromWCharArray(address, ::SysStringLen(address));
+            ::SysFreeString(address);
+            return match;
+        }
+
+        static void SendWindowsWebAck(const QString& url, const QString& id, const QString& value)
+        {
+            using Microsoft::WRL::ComPtr;
+            if(FAILED(::CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
+            const auto cleanup = qScopeGuard([](){::CoUninitialize();});
+            ComPtr<IUIAutomation> automation;
+            if(FAILED(::CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(automation.GetAddressOf())))) return;
+
+            ComPtr<IUIAutomationCondition> byId, byDocument;
+            VARIANT condition = {};
+            condition.vt = VT_BSTR;
+            condition.bstrVal = ::SysAllocString(reinterpret_cast<LPCWSTR>(id.utf16()));
+            if(!condition.bstrVal) return;
+            const HRESULT found = automation->CreatePropertyCondition(UIA_AutomationIdPropertyId, condition, &byId);
+            ::VariantClear(&condition);
+            if(FAILED(found)) return;
+            condition.vt = VT_I4;
+            condition.lVal = UIA_DocumentControlTypeId;
+            if(FAILED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, condition, &byDocument))) return;
+            ComPtr<IUIAutomationTreeWalker> documents;
+            if(FAILED(automation->CreateTreeWalker(byDocument.Get(), &documents))) return;
+
+            // 웹 브라우저 최상위 창만 대상으로 하며 포커스나 마우스 위치를 바꾸지 않는다.
+            ComPtr<WebAckTreeChange> changes;
+            changes.Attach(new WebAckTreeChange());
+            QList<ComPtr<IUIAutomationElement>> windows, subscribed;
+            const auto unsubscribe = qScopeGuard([&]()
+            {
+                for(const auto& window : subscribed)
+                    automation->RemoveStructureChangedEventHandler(window.Get(), changes.Get());
+            });
+            for(const auto classname : {L"Chrome_WidgetWin_1", L"MozillaWindowClass"})
+            {
+                HWND hwnd = nullptr;
+                while((hwnd = ::FindWindowExW(nullptr, hwnd, classname, nullptr)) != nullptr)
+                {
+                    if(!::IsWindowVisible(hwnd)) continue;
+                    ComPtr<IUIAutomationElement> window;
+                    if(FAILED(automation->ElementFromHandle(hwnd, &window)) || !window) continue;
+                    windows.append(window);
+                    if(SUCCEEDED(automation->AddStructureChangedEventHandler(window.Get(), TreeScope_Subtree,
+                        nullptr, changes.Get()))) subscribed.append(window);
+                }
+            }
+
+            // 기한은 이벤트 구독 회수용이다. 성공 판단이나 통지 시점을 정하는 데 쓰지 않는다.
+            const QDeadlineTimer deadline(3000);
+            do
+            {
+                ComPtr<IUIAutomationElement> target;
+                for(const auto& window : windows)
+                {
+                    ComPtr<IUIAutomationElementArray> matches;
+                    if(FAILED(window->FindAll(TreeScope_Descendants, byId.Get(), &matches)) || !matches) continue;
+                    int count = 0;
+                    if(FAILED(matches->get_Length(&count)) || !count) continue;
+                    if(count != 1 || target || FAILED(matches->GetElement(0, &target)) || !target) return;
+                }
+                if(target)
+                {
+                    CONTROLTYPEID type = 0;
+                    BOOL enabled = FALSE, password = TRUE, readonly = TRUE;
+                    if(FAILED(target->get_CurrentControlType(&type)) || type != UIA_EditControlTypeId
+                        || FAILED(target->get_CurrentIsEnabled(&enabled)) || !enabled
+                        || FAILED(target->get_CurrentIsPassword(&password)) || password) return;
+                    ComPtr<IUIAutomationValuePattern> edit;
+                    if(FAILED(target->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(edit.GetAddressOf())))
+                        || !edit || FAILED(edit->get_CurrentIsReadOnly(&readonly)) || readonly) return;
+                    if(IsWebAckDocument(documents.Get(), target.Get(), url))
+                    if(BSTR proof = ::SysAllocString(reinterpret_cast<LPCWSTR>(value.utf16())))
+                    {
+                        edit->SetValue(proof);
+                        ::SysFreeString(proof);
+                    }
+                    return;
+                }
+            }
+            while(!subscribed.isEmpty() && !deadline.hasExpired()
+                && changes->mChanged.tryAcquire(1, int(deadline.remainingTime())));
+        }
+        #endif
+
+        void Platform::Utility::SendWebLaunchAck(chars pageurl, chars elementid, chars value)
+        {
+            #if BOSS_WINDOWS
+                const QString page = QString::fromUtf8(pageurl);
+                const QString id = QString::fromUtf8(elementid);
+                const QString proof = QString::fromUtf8(value);
+                const QUrl url(page, QUrl::StrictMode);
+                if(!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
+                    || (url.scheme() != "https" && url.scheme() != "http")) return;
+                if(!QRegularExpression(R"(\A[a-z][a-z0-9_]{0,31}_ack_[0-9a-f]{32}\z)").match(id).hasMatch()
+                    || !QRegularExpression(R"(\A[0-9a-f]{32}\z)").match(proof).hasMatch() || id.endsWith(proof)) return;
+                QThreadPool::globalInstance()->start([page, id, proof](){SendWindowsWebAck(page, id, proof);});
+            #else
+                (void) pageurl;
+                (void) elementid;
+                (void) value;
+            #endif
         }
 
         sint32 Platform::Utility::GetScreenID(const point64& pos)

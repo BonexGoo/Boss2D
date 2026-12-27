@@ -506,8 +506,37 @@
         }
         void UpdateFrame()
         {
+            #if BOSS_WASM
+                if(mWasmPaused) return;
+            #endif
             update();
         }
+        #if BOSS_WASM
+            // 웹페이지가 가린 동안에는 뷰만 멈춘다. Qt 이벤트 루프는 재개 요청을 받아야 한다.
+            void SetWasmPaused(bool paused)
+            {
+                if(mWasmPaused == paused) return;
+                mWasmPaused = paused;
+                if(paused)
+                {
+                    mTickTimer.stop();
+                    mUpdateTimer.stop();
+                    mTooltipTimer.stop();
+                    mLongpressTimer.stop();
+                    mRepeatpressTimer.stop();
+                    g_CursorState = CursorState::Unknown;
+                    SendActivate(false);
+                }
+                else if(mViewManager)
+                {
+                    mTickTimer.start(1000 / USER_FRAMECOUNT);
+                    if(0 < mPaintCount)
+                        mUpdateTimer.start(1000 / USER_FRAMECOUNT);
+                    if(isActiveWindow()) SendActivate(true);
+                    UpdateFrame();
+                }
+            }
+        #endif
         QPixmap GrabContent(QWidget* top, const QRect& area);
 
         h_view ChangeViewManager(View* manager)
@@ -538,6 +567,9 @@
         {
             if(mViewManager)
                 mViewManager->OnCreate();
+            #if BOSS_WASM
+                if(mWasmPaused) return;
+            #endif
             mTickTimer.start(1000 / USER_FRAMECOUNT);
         }
         bool CanQuit()
@@ -591,6 +623,14 @@
             }
             else if(mPaintCount < count)
             {
+                #if BOSS_WASM
+                    if(mWasmPaused)
+                    {
+                        // 비동기 로드의 갱신 요청은 재개할 때 처리한다.
+                        mPaintCount = count;
+                        return;
+                    }
+                #endif
                 if(mPaintCount == 0)
                     mUpdateTimer.start(1000 / USER_FRAMECOUNT);
                 mPaintCount = count;
@@ -623,6 +663,9 @@
     public:
         void OnActivateEvent(bool actived)
         {
+            #if BOSS_WASM
+                if(mWasmPaused) return;
+            #endif
             SendActivate(actived);
         }
         void OnDeviceArrivalEvent(bool connected)
@@ -663,6 +706,10 @@
     protected:
         bool event(QEvent* event) Q_DECL_OVERRIDE
         {
+            #if BOSS_WASM
+                if(mWasmPaused && (event->isInputEvent() || event->type() == QEvent::Paint))
+                    return true;
+            #endif
             switch(event->type())
             {
             case QEvent::TouchBegin: return touchPressEvent(static_cast<QTouchEvent*>(event));
@@ -838,6 +885,9 @@
     private:
         void TickTimeout()
         {
+            #if BOSS_WASM
+                if(mWasmPaused) return;
+            #endif
             // Procedure
             const uint64 LimitMsec = Platform::Utility::CurrentTimeMsec() + 20;
             do {PlatformImpl::Core::FlushProcedure();}
@@ -912,6 +962,9 @@
         View* mViewManager {nullptr};
         sint32 mWidth {0};
         sint32 mHeight {0};
+        #if BOSS_WASM
+            bool mWasmPaused {false};
+        #endif
         QTimer mTickTimer;
         QTimer mUpdateTimer;
         QTimer mTooltipTimer;

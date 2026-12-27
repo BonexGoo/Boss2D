@@ -11,7 +11,13 @@
         #include <QDesktopServices>
     #endif
 
-    #if BOSS_WASM
+    #if BOSS_WINDOWS
+        #include <windows.h>
+        #include <shlobj.h>
+        #ifdef _MSC_VER
+            #pragma comment(lib, "shell32.lib")
+        #endif
+    #elif BOSS_WASM
         #include <emscripten.h>
     #endif
     #include <format/boss_bmp.hpp>
@@ -221,6 +227,12 @@
 
         int main(int argc, char* argv[])
         {
+            #if BOSS_WINDOWS
+                // Qt가 실행 옵션을 처리하기 전에 URL스키마 호출에 추가된 인수를 거부한다.
+                if(1 < argc && QByteArray(argv[1]).startsWith("{urlschema:")
+                    && (argc != 3 || argv[2][0] == '-')) return 1;
+            #endif
+
             //#ifdef __EMSCRIPTEN__
             //    emscripten_set_main_loop(one_iter, 60, 1);
             //#endif
@@ -414,6 +426,14 @@
         {
             BOSS_ASSERT("호출시점이 적절하지 않습니다", g_data && g_window);
             g_window->setWindowTitle(QString::fromUtf8(name, -1));
+        }
+
+        void Platform::SetWindowIdentity(chars, chars)
+        {
+        }
+
+        void Platform::SetWindowIdentity(chars, chars, id_bitmap_read)
+        {
         }
 
         h_view Platform::SetWindowView(chars viewclass)
@@ -1315,6 +1335,10 @@
             return String();
         }
 
+        void Platform::Utility::PrepareShortcutIcon(chars)
+        {
+        }
+
         bool Platform::Utility::CreateDesktopShortcut(chars title, chars key, chars value, chars iconasset, chars extrakey, chars extravalue)
         {
             BOSS_ASSERT("Further development is needed.", false);
@@ -1351,53 +1375,62 @@
         bool Platform::Utility::TestUrlSchema(chars schema, chars comparepath)
         {
             BOSS_ASSERT("호출시점이 적절하지 않습니다", g_window && g_argv);
-            QSettings Settings((chars) String::Format("HKEY_CLASSES_ROOT\\%s", schema), QSettings::NativeFormat);
-            String ComparePath = comparepath;
-            ComparePath.Replace('/', '\\');
+            #if BOSS_WINDOWS
+                QUrl Scheme;
+                Scheme.setScheme(QString::fromUtf8(schema));
+                if(Scheme.scheme().isEmpty()) return false;
 
-            String OldValue = Settings.value("shell/open/command/Default").toString().toUtf8().constData();
-            if(!String::CompareNoCase(((chars) OldValue) + 1, ComparePath, ComparePath.Length()))
-                return true;
-            return false;
+                // 조회는 사용자별 등록과 시스템 등록을 합친 경로에서 한다.
+                QSettings Settings("HKEY_CLASSES_ROOT", QSettings::NativeFormat);
+                QString Command = Settings.value(Scheme.scheme() + "/shell/open/command/Default").toString();
+                if(Command.startsWith('"')) Command.remove(0, 1);
+                const QString ComparePath = QDir::toNativeSeparators(QString::fromUtf8(comparepath));
+                return !Command.isEmpty() && Command.startsWith(ComparePath, Qt::CaseInsensitive);
+            #else
+                return false;
+            #endif
         }
 
         bool Platform::Utility::BindUrlSchema(chars schema, chars exepath, bool forcewrite)
         {
             BOSS_ASSERT("호출시점이 적절하지 않습니다", g_window && g_argv);
-            QSettings Settings((chars) String::Format("HKEY_CLASSES_ROOT\\%s", schema), QSettings::NativeFormat);
-            String ExePath = exepath;
-            ExePath.Replace('/', '\\');
+            #if BOSS_WINDOWS
+                if(!exepath || !*exepath) return TestUrlSchema(schema, "");
+                const QString Name = QString::fromUtf8(schema);
+                QUrl Scheme;
+                Scheme.setScheme(Name);
+                if(Scheme.scheme().isEmpty()) return false;
+                const QString Path = QDir::toNativeSeparators(QString::fromUtf8(exepath));
+                if(Path.contains('"') || Path.contains('\r') || Path.contains('\n')) return false;
 
-            if(!forcewrite)
-            {
-                String OldValue = Settings.value("shell/open/command/Default").toString().toUtf8().constData();
-                if(ExePath.Length() == 0)
-                    return (0 < OldValue.Length());
-                else if(!String::CompareNoCase(((chars) OldValue) + 1, ExePath, ExePath.Length()))
-                    return true;
-            }
+                // 현재 사용자에게만 등록한다. 실행파일이 이동했거나 명령행 형식이 바뀐 경우에도 갱신한다.
+                QSettings Settings("HKEY_CURRENT_USER\\Software\\Classes\\" + Name, QSettings::NativeFormat);
+                const QString Title = "URL:" + Name;
+                const QString Icon = "\"" + Path + "\",0";
+                const QString Command = "\"" + Path + "\" {urlschema:" + Name + "} \"%1\"";
+                const auto IsRegistered = [&]()->bool
+                {
+                    return Settings.value("Default").toString() == Title
+                        && Settings.contains("URL Protocol")
+                        && Settings.value("DefaultIcon/Default").toString() == Icon
+                        && Settings.value("shell/Default").toString() == "open"
+                        && Settings.value("shell/open/command/Default").toString() == Command;
+                };
+                if(!forcewrite && IsRegistered()) return true;
+                if(!Settings.isWritable()) return false;
 
-            // 관리자권한이 없으면 실패
-            if(!Settings.isWritable())
-                return false;
-
-            if(0 < ExePath.Length())
-            {
-                Settings.setValue("Default", (chars) String::Format("URL:%s", schema));
+                Settings.setValue("Default", Title);
+                Settings.setValue("DefaultIcon/Default", Icon);
+                Settings.setValue("shell/Default", "open");
+                Settings.setValue("shell/open/command/Default", Command);
                 Settings.setValue("URL Protocol", "");
-                Settings.beginGroup("DefaultIcon");
-                    Settings.setValue("Default", (chars) ("\"" + ExePath + ",1\""));
-                Settings.endGroup();
-                Settings.beginGroup("shell");
-                    Settings.setValue("Default", "open");
-                    Settings.beginGroup("open");
-                        Settings.beginGroup("command");
-                            Settings.setValue("Default", (chars) ("\"" + ExePath + "\" {urlschema:" + schema + "} \"%1\""));
-                        Settings.endGroup();
-                    Settings.endGroup();
-                Settings.endGroup();
-            }
-            return true;
+                Settings.sync();
+                if(Settings.status() != QSettings::NoError || !IsRegistered()) return false;
+                ::SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+                return true;
+            #else
+                return false;
+            #endif
         }
 
         bool Platform::Utility::BindExtProgram(chars extname, chars programid, chars exepath)
@@ -1430,10 +1463,23 @@
         chars Platform::Utility::GetArgumentForUrlSchema(chars schema)
         {
             BOSS_ASSERT("호출시점이 적절하지 않습니다", g_window && g_argv);
+            if(!schema || !*schema || g_argc != 3 || !g_argv || !g_argv[1] || !g_argv[2]) return "";
             const String SchemaToken = String::Format("{urlschema:%s}", schema);
-            if(g_argc == 3 && !String::Compare(g_argv[1], SchemaToken))
-                return g_argv[2] + boss_strlen(schema) + 3; // schema + "://"
-            return "";
+            if(String::Compare(g_argv[1], SchemaToken)) return "";
+            const sint32 Length = boss_strlen(schema);
+            if(boss_strlen(g_argv[2]) <= Length || g_argv[2][Length] != ':'
+                || String::CompareNoCase(g_argv[2], schema, Length)) return "";
+
+            // 기존 schema:// 형식과 schema: 형식을 모두 지원한다.
+            chars Value = g_argv[2] + Length + 1;
+            return (Value[0] == '/' && Value[1] == '/')? Value + 2 : Value;
+        }
+
+        void Platform::Utility::SendWebLaunchAck(chars pageurl, chars elementid, chars value)
+        {
+            (void) pageurl;
+            (void) elementid;
+            (void) value;
         }
 
         sint32 Platform::Utility::GetScreenID(const point64& pos)

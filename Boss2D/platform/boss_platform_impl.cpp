@@ -499,7 +499,7 @@ namespace BOSS
             }
 
             // The ICO directory points directly at the lossless PNG, including its alpha channel.
-            static bool SaveShortcutIcon(bytes png, sint32 size, const std::wstring& temp, std::wstring& cached)
+            static bool SaveShortcutIcon(bytes png, sint32 size, std::wstring& cached)
             {
                 if(!png || size < 33 || memcmp(png, "\x89PNG\r\n\x1a\n", 8) || memcmp(png + 12, "IHDR", 4)) return false;
                 auto dimension = [](bytes v)->uint32 {
@@ -513,22 +513,37 @@ namespace BOSS
                 if(!Platform::File::ExistForDir(folder) && !Platform::File::CreateDir(WString::FromChars(folder), true)
                     && !Platform::File::ExistForDir(folder)) return false;
                 cached = ShortcutPath(folder + String::Format("/%016llx.ico", (unsigned long long) hash));
-                if(GetFileAttributesW(cached.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
                 unsigned char hdr[22] = {0,0,1,0,1,0, (unsigned char) w,(unsigned char) h,0,0,1,0,32,0,
                     (unsigned char) size,(unsigned char) (size >> 8),(unsigned char) (size >> 16),(unsigned char) (size >> 24),22,0,0,0};
-                const std::wstring staged = cached + temp;
+                const auto Ready = [&]()->bool
+                {
+                    WIN32_FILE_ATTRIBUTE_DATA info = {};
+                    return GetFileAttributesExW(cached.c_str(), GetFileExInfoStandard, &info)
+                        && !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !info.nFileSizeHigh
+                        && info.nFileSizeLow == sizeof(hdr) + (DWORD) size;
+                };
+                if(Ready()) return true;
+                GUID guid;
+                wchar_t tag[40];
+                if(FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, tag, 40)) return false;
+                const std::wstring staged = cached + tag;
                 HANDLE file = CreateFileW(staged.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
                 if(file == INVALID_HANDLE_VALUE) return false;
                 DWORD written = 0;
                 const bool ok = WriteFile(file, hdr, sizeof(hdr), &written, nullptr) && written == sizeof(hdr)
                     && WriteFile(file, png, size, &written, nullptr) && written == (DWORD) size;
                 CloseHandle(file);
-                if(ok && MoveFileW(staged.c_str(), cached.c_str())) return true;
+                if(ok && MoveFileExW(staged.c_str(), cached.c_str(), MOVEFILE_REPLACE_EXISTING))
+                {
+                    // 삭제된 ICO를 복구한 경우 기존 바로가기도 같은 경로를 계속 참조한다.
+                    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, cached.c_str(), nullptr);
+                    return true;
+                }
                 DeleteFileW(staged.c_str());
-                return GetFileAttributesW(cached.c_str()) != INVALID_FILE_ATTRIBUTES;
+                return Ready();
             }
 
-            static bool SaveDesktopLink(chars title, chars key, chars value, bytes png, sint32 pngsize, chars extrakey, chars extravalue)
+            static bool SaveDesktopLink(chars title, chars key, chars value, chars iconpath, chars extrakey, chars extravalue)
             {
                 std::wstring name = (wchars) WString::FromChars(title);
                 for(auto& c : name)
@@ -538,8 +553,8 @@ namespace BOSS
                 GUID guid;
                 wchar_t tag[40];
                 if(FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, tag, 40)) return false;
-                std::wstring icon;
-                if(!SaveShortcutIcon(png, pngsize, tag, icon)) return false;
+                const std::wstring icon = ShortcutPath(iconpath);
+                if(GetFileAttributesW(icon.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
 
                 const std::wstring exe = ShortcutPath(Platform::Utility::GetProgramPath());
                 const std::wstring dir = ShortcutPath(Platform::Utility::GetProgramPath(true));
@@ -661,15 +676,25 @@ namespace BOSS
                 #endif
             }
 
-            bool Utility_CreateDesktopShortcut(chars title, chars key, chars value, bytes png, sint32 pngsize, chars extrakey, chars extravalue)
+            String Utility_PrepareShortcutIcon(bytes png, sint32 pngsize)
             {
                 #if BOSS_WINDOWS
-                    if(!title || !*title || !key || !*key || !value || !*value) return false;
+                    std::wstring icon;
+                    if(SaveShortcutIcon(png, pngsize, icon))
+                        return String::FromWChars(icon.c_str());
+                #endif
+                return String();
+            }
+
+            bool Utility_CreateDesktopShortcut(chars title, chars key, chars value, chars iconpath, chars extrakey, chars extravalue)
+            {
+                #if BOSS_WINDOWS
+                    if(!title || !*title || !key || !*key || !value || !*value || !iconpath || !*iconpath) return false;
                     const bool extra = extrakey && *extrakey;
                     if(extra? (!extravalue || !std::strcmp(key, extrakey)) : extravalue != nullptr) return false;
                     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
                     if(FAILED(init) && init != RPC_E_CHANGED_MODE) return false;
-                    const bool saved = SaveDesktopLink(title, key, value, png, pngsize, extrakey, extravalue);
+                    const bool saved = SaveDesktopLink(title, key, value, iconpath, extrakey, extravalue);
                     if(SUCCEEDED(init)) CoUninitialize();
                     return saved;
                 #else
