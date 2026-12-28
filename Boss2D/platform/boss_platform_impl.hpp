@@ -88,6 +88,7 @@ namespace BOSS
             void Utility_CloseProgramWindow(ublock window);
             bool Utility_GetProgramBounds(ublock window, rect128& rect, rect128* overlay, rect128* popup, bool* closed, sint32* popupDepth, bool* minimized, bool* maximized = nullptr);
             bool Utility_SetWindowOutlines(sint64 hwnd, const rect128* rects, const uint32* colors, sint32 count, sint32 thickness, bool ellipse, bool* captureExcluded);
+            chars Utility_GetProgramCaptureInfo(ublock window, sint64& hwnd, sint64* lastInput);
             bool Utility_CaptureProgramWindow(ublock window, uint08s& rgb, sint32& width, sint32& height, sint32 mask, chars* reason);
             bool Utility_SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload), payload data, bool* beforeDown);
             bool Utility_SetProgramBreakMonitor(bool enable);

@@ -981,6 +981,74 @@ namespace BOSS
                     }
                 };
 
+                //bx261228 레이어드 본창의 투명 픽셀 뒤로 다른 프로그램이 노출되지 않게 한다.
+                // 별도 스레드의 창으로 메시지를 보내거나 선택한 창의 속성/활성 상태를 변경하지 않는다.
+                struct CaptureBackdrop
+                {
+                    HWND pane = nullptr;
+                    HMODULE dwm = nullptr;
+                    ~CaptureBackdrop()
+                    {
+                        if(pane && !DestroyWindow(pane)) ShowWindow(pane, SW_HIDE);
+                        if(dwm) FreeLibrary(dwm);
+                    }
+
+                    static bool Opaque(HWND h)
+                    {
+                        const auto style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+                        if(style & WS_EX_TRANSPARENT) return false;
+                        if(style & WS_EX_LAYERED)
+                        {
+                            COLORREF key = 0;
+                            BYTE alpha = 0;
+                            DWORD flags = 0;
+                            if(!GetLayeredWindowAttributes(h, &key, &alpha, &flags)
+                                || flags != LWA_ALPHA || alpha != 255) return false;
+                        }
+                        HRGN region = CreateRectRgn(0, 0, 0, 0);
+                        if(!region) return false;
+                        const bool plain = GetWindowRgn(h, region) == ERROR;
+                        DeleteObject(region);
+                        return plain;
+                    }
+
+                    bool Place(HWND target, const RECT& area)
+                    {
+                        dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+                        if(!dwm) return false;
+                        auto flush = ProgramProc<HRESULT (WINAPI*)()>("DwmFlush", L"dwmapi.dll");
+                        auto set = ProgramProc<HRESULT (WINAPI*)(HWND, DWORD, LPCVOID, DWORD)>("DwmSetWindowAttribute", L"dwmapi.dll");
+                        if(!flush || !set) return false;
+                        const int width = area.right - area.left, height = area.bottom - area.top;
+                        pane = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"",
+                            WS_POPUP | WS_DISABLED | SS_BLACKRECT, area.left, area.top, width, height,
+                            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+                        const BOOL disable = TRUE;
+                        // DWMWA_TRANSITIONS_FORCEDISABLED. 페이드나 둥근 모서리 틈이 남지 않게 한다.
+                        if(!pane || FAILED(set(pane, 3, &disable, sizeof(disable)))) return false;
+                        HRGN rect = CreateRectRgn(0, 0, width, height);
+                        if(!rect) return false;
+                        if(!SetWindowRgn(pane, rect, FALSE)) {DeleteObject(rect); return false;}
+                        // 선택 창의 바로 아래, 마스킹을 제외한 영역만 한 프레임 동안 받친다.
+                        return SetWindowPos(pane, target, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
+                                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW)
+                            && RedrawWindow(pane, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW)
+                            && SUCCEEDED(flush());
+                    }
+
+                    bool Matches(HWND target, const RECT& area) const
+                    {
+                        RECT now;
+                        DWORD cloaked = 0;
+                        auto query = ProgramProc<HRESULT (WINAPI*)(HWND, DWORD, PVOID, DWORD)>("DwmGetWindowAttribute", L"dwmapi.dll");
+                        return pane && GetWindow(target, GW_HWNDNEXT) == pane
+                            && IsWindowVisible(pane) && !IsIconic(pane) && !IsWindowEnabled(pane)
+                            && !(GetWindowLongPtrW(pane, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TRANSPARENT))
+                            && GetWindowRect(pane, &now) && EqualRect(&now, &area)
+                            && query && SUCCEEDED(query(pane, 14, &cloaked, sizeof(cloaked))) && !cloaked;
+                    }
+                };
+
                 struct ProgramWindow
                 {
                     HWND root;
@@ -1003,6 +1071,9 @@ namespace BOSS
                     //bx261222 열 때 선택한 HWND와 실행 파일을 보관한다. 소유 팝업이 닫혀도 기준 창을 계속 확인한다.
                     HWND selection = nullptr;
                     String imagePath = String();
+                    //bx261228 각 접근 핸들의 마지막 캡처 시도만 기록한다. 입력 권한과 별도이다.
+                    HWND captureSurface = nullptr, lastInput = nullptr;
+                    chars captureRoute = "none";
 
                     bool VerifyImage(HWND selected, chars identity)
                     {
@@ -1397,7 +1468,7 @@ namespace BOSS
                             const String WindowText = String::FromWChars(WindowTextW, WindowTextLength);
                             NewProgram.At("windowtext").Set(WindowText);
                             // 윈도우영역
-                            RECT WindowRect;
+                            RECT WindowRect = {};
                             GetWindowRect(hwnd, &WindowRect);
                             NewProgram.At("windowrect").At("left").Set(String::FromInteger((sint32) WindowRect.left));
                             NewProgram.At("windowrect").At("top").Set(String::FromInteger((sint32) WindowRect.top));
@@ -1719,6 +1790,29 @@ namespace BOSS
                 #endif
             }
 
+            chars Utility_GetProgramCaptureInfo(ublock window, sint64& hwnd, sint64* lastInput)
+            {
+                hwnd = 0;
+                if(lastInput) *lastInput = 0;
+                #if BOSS_WINDOWS
+                    const auto w = (const ProgramWindow*) window;
+                    if(!w) return "none";
+                    const auto asHandle = [](HWND h) -> sint64
+                    {
+                        const auto value = (ublock) h;
+                        return value <= (ublock) (std::numeric_limits<sint64>::max)() ? (sint64) value : 0;
+                    };
+                    hwnd = asHandle(w->captureSurface);
+                    if(lastInput) *lastInput = asHandle(w->lastInput);
+                    return w->captureRoute;
+                #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
+                    return window ? "android" : "none";
+                #else
+                    (void) window;
+                    return "unavailable";
+                #endif
+            }
+
             bool Utility_CaptureProgramWindow(ublock window, uint08s& rgb, sint32& width, sint32& height, sint32 mask, chars* reason)
             {
                 if(reason) *reason = "unavailable";
@@ -1727,7 +1821,12 @@ namespace BOSS
                     auto w = (ProgramWindow*) window;
                     rgb.Clear();
                     width = height = 0;
-                    if(w) w->armed = false;
+                    if(w)
+                    {
+                        w->armed = false;
+                        w->captureSurface = w->lastInput = nullptr;
+                        w->captureRoute = "none";
+                    }
                     if(!dpi.old || !w || mask < 0 || mask > 50)
                     {
                         if(reason) *reason = "invalid";
@@ -1737,35 +1836,58 @@ namespace BOSS
                     w->masked = cy * mask / 100;
                     const int rows = cy - w->masked;
                     BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), cx, -rows, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {}};
-                    //bx261221 창 DC가 비어 있는 합성 창은 화면에 보이는 동일한 클라이언트 영역으로 한 번 더 확인한다.
-                    // 가림/보호 검사 실패 시에는 다른 경로로 시도하지 않는다. 두 경로 모두 가린 상단은 읽지 않는다.
-                    const bool layered = w->surface != w->root && (GetWindowLongPtrW(w->surface, GWL_EXSTYLE) & WS_EX_LAYERED);
-                    const auto readable = [&](bool screen)
+                    //bx261228 창 DC → 일반 화면 복사 → 레이어 합성 복사 순으로, 단색/복사 실패일 때만 재시도한다.
+                    // 레이어드 창은 일반 화면 복사에서 창 뒤 화면이 나올 수 있으므로 그 단계를 건너뛴다.
+                    const auto layered = [&]() {return (GetWindowLongPtrW(w->surface, GWL_EXSTYLE) & WS_EX_LAYERED) != 0;};
+                    const bool isLayered = layered();
+                    const bool popup = w->surface != w->root;
+                    RECT area = w->client;
+                    area.top += w->masked;
+                    const auto fail = [reason](chars code) {if(reason) *reason = code; return false;};
+                    for(int pass = isLayered && popup ? 2 : 0; pass < 3; ++pass)
                     {
+                        if(pass == 1 && isLayered) continue;
+                        const bool screen = pass != 0;
+                        const bool composite = pass == 2;
                         if(!w->Check(true, reason)) return false;
-                        if(!screen) return true;
-                        if(layered) return w->CanComposite(reason);
-                        // 배경이 비칠 수 있는 창과 모양이 지정된 창은 화면 복사 대상에서 제외한다.
-                        if(GetWindowLongPtrW(w->surface, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) return false;
-                        HRGN region = CreateRectRgn(0, 0, 0, 0);
-                        if(!region) return false;
-                        const bool shaped = GetWindowRgn(w->surface, region) != ERROR;
-                        DeleteObject(region);
-                        return !shaped && w->PassesThrough(reason);
-                    };
-                    for(int pass = layered ? 1 : 0; pass < 2; ++pass)
-                    {
-                        const bool screen = (pass == 1);
-                        if(!readable(screen)) return false;
+                        if(layered() != isLayered) return fail("switch");
+                        w->captureSurface = w->surface;
+                        w->captureRoute = !screen ? "window" : !composite ? "desktop" :
+                            (isLayered && popup ? "layered-popup" : "layered");
+                        CaptureBackdrop backdrop;
+                        const bool useOwner = isLayered && popup && CaptureBackdrop::Opaque(w->root)
+                            && !(GetWindowLongPtrW(w->root, GWL_EXSTYLE) & WS_EX_LAYERED);
+                        if(screen)
+                        {
+                            if(GetWindowLongPtrW(w->surface, GWL_EXSTYLE) & WS_EX_TRANSPARENT) return fail("visibility");
+                            if(!w->PassesThrough(reason)) return false;
+                            if(!useOwner && !CaptureBackdrop::Opaque(w->surface))
+                            {
+                                if(!composite) continue;
+                                if(!backdrop.Place(w->surface, area)) return fail("visibility");
+                            }
+                        }
+                        const auto readable = [&]()
+                        {
+                            if(!w->Check(true, reason)) return false;
+                            if(layered() != isLayered) return fail("switch");
+                            if(!screen) return true;
+                            if(useOwner) return w->CanComposite(reason);
+                            if(!w->PassesThrough(reason)) return false;
+                            if(backdrop.pane ? !backdrop.Matches(w->surface, area) : !CaptureBackdrop::Opaque(w->surface))
+                                return fail("visibility");
+                            return true;
+                        };
+                        if(screen && !readable()) return false;
                         HWND source = screen ? nullptr : w->surface;
-                        const int x = screen ? w->client.left : 0;
-                        const int y = (screen ? w->client.top : 0) + w->masked;
+                        const int x = screen ? area.left : 0;
+                        const int y = screen ? area.top : w->masked;
                         HDC src = GetDC(source), dst = src ? CreateCompatibleDC(src) : nullptr;
                         void* pixels = nullptr;
                         HBITMAP dib = dst ? CreateDIBSection(src, &info, DIB_RGB_COLORS, &pixels, nullptr, 0) : nullptr;
                         HGDIOBJ old = (dib && pixels) ? SelectObject(dst, dib) : nullptr;
                         const bool selected = old && old != HGDI_ERROR;
-                        const bool ok = selected && BitBlt(dst, 0, 0, cx, rows, src, x, y, layered ? (SRCCOPY | CAPTUREBLT) : SRCCOPY) && GdiFlush();
+                        const bool ok = selected && BitBlt(dst, 0, 0, cx, rows, src, x, y, composite ? (SRCCOPY | CAPTUREBLT) : SRCCOPY) && GdiFlush();
                         if(selected) SelectObject(dst, old);
                         if(dst) DeleteDC(dst);
                         if(src) ReleaseDC(source, src);
@@ -1775,18 +1897,23 @@ namespace BOSS
                             if(reason) *reason = "copy";
                             continue;
                         }
-                        if(!readable(screen))
+                        if(!readable())
                         {
                             DeleteObject(dib);
                             return false;
                         }
                         bytes in = (bytes) pixels;
-                        int i = 1;
-                        while(i < cx * rows && !std::memcmp(in + 4 * i, in, 3)) ++i;
-                        if(i == cx * rows)
+                        // 엔진과 같은 RGB 임계값을 사용한다. 알파나 1~2단계 잡음은 화면 변화가 아니다.
+                        bool uniform = true;
+                        for(int i = 1; i < cx * rows; ++i)
+                        {
+                            const auto pixel = in + 4 * i;
+                            if(std::abs(pixel[0] - in[0]) >= 3 || std::abs(pixel[1] - in[1]) >= 3
+                                || std::abs(pixel[2] - in[2]) >= 3) {uniform = false; break;}
+                        }
+                        if(uniform && !composite)
                         {
                             DeleteObject(dib);
-                            if(reason) *reason = "uniform";
                             continue;
                         }
                         uint08* out = rgb.AtDumping(0, 3 * cx * cy);
@@ -1799,6 +1926,8 @@ namespace BOSS
                         DeleteObject(dib);
                         width = cx;
                         height = cy;
+                        // 최종 단색 화면은 가린 진단 이미지로만 반환한다. 입력을 허용하지 않는다.
+                        if(uniform) return fail("uniform");
                         w->armed = true;
                         if(reason) *reason = nullptr;
                         return true;
@@ -1912,6 +2041,8 @@ namespace BOSS
                     if(beforeDown) *beforeDown = false;
                     Press press = {Press::Send(MOUSEEVENTF_LEFTDOWN)};
                     if(!press.down) return false;
+                    // 직전 ready에서 WindowFromPoint로 확인한 실제 자식 창. 누름을 전송했을 때만 남긴다.
+                    w->lastInput = h;
                     // WPF가 실제 왼쪽 버튼의 눌림 상태를 처리할 시간을 둔다.
                     if(!settle(kind ? 16 : 40)) return false;
                     for(int i = 1; i <= steps; ++i)

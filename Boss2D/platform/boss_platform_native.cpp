@@ -1015,6 +1015,11 @@
             return PlatformImpl::Wrap::Utility_SetWindowOutlines(hwnd, rects, colors, count, thickness, ellipse, captureExcluded);
         }
 
+        chars Platform::Utility::GetProgramCaptureInfo(ublock window, sint64& hwnd, sint64* lastInput)
+        {
+            return PlatformImpl::Wrap::Utility_GetProgramCaptureInfo(window, hwnd, lastInput);
+        }
+
         bool Platform::Utility::CaptureProgramWindow(ublock window, uint08s& rgb, sint32& width, sint32& height, sint32 mask, chars* reason)
         {
             return PlatformImpl::Wrap::Utility_CaptureProgramWindow(window, rgb, width, height, mask, reason);

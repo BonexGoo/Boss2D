@@ -826,6 +826,13 @@ public:
         /// @return 표시 또는 지우기에 성공하면 true, 잘못된 인자나 미지원 환경에서는 false
         static bool SetWindowOutlines(sint64 hwnd, const rect128* rects, const uint32* colors, sint32 count, sint32 thickness, bool ellipse = false, bool* captureExcluded = nullptr);
 
+        /// @brief 이 핸들의 최근 캡처 경로와 입력 대상을 읽습니다. 입력 권한이나 창 선택을 바꾸지 않습니다.
+        /// @param window : 같은 작업 스레드에서 OpenProgramWindow로 연 핸들
+        /// @param hwnd : Windows에서 캡처를 시도한 본창 또는 소유 팝업 HWND. 없으면 0
+        /// @param lastInput : 최근 캡처 후 마우스를 누른 지점의 대상 HWND. 전달 전에는 0, 생략 가능
+        /// @return window(창 DC), desktop(화면), layered(합성), layered-popup(팝업 합성), android, none 또는 unavailable
+        static chars GetProgramCaptureInfo(ublock window, sint64& hwnd, sint64* lastInput = nullptr);
+
         /// @brief 대상 창의 클라이언트 영역을 캡처하고 지정한 상단 영역을 검은색으로 채웁니다.
         /// @note Android는 접근성 서비스에서 읽은 컨트롤의 위치와 상태를 RGB 이미지로 표현합니다.
         /// @param window : OpenProgramWindow에서 반환한 핸들
@@ -836,6 +843,7 @@ public:
         /// @param reason : 실패 원인을 받을 선택 인자. 성공하면 nullptr, 실패하면 해제할 필요 없는 코드 문자열
         /// @note switch(팝업 또는 창 순서 전환 중), invalid(인자), target(창 변경), protected(보호), hidden(숨김), overlay:N/9(투명 창이 입력을 받은 표본 수), covered(다른 창 가림),
         ///       visibility(가시성 확인 실패), stopped(중지), copy(픽셀 복사 실패), uniform(단색), unavailable(사용 불가)
+        /// @note Windows에서 uniform으로 실패한 경우에만 검증과 가림을 마친 단색 RGB가 남을 수 있습니다. 진단용이며 입력에 사용할 수 없습니다.
         /// @return 캡처에 성공하면 true, 실패하면 false
         static bool CaptureProgramWindow(ublock window, uint08s& rgb, sint32& width, sint32& height, sint32 mask, chars* reason = nullptr);
 
