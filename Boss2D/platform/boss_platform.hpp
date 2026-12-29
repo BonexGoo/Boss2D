@@ -788,8 +788,9 @@ public:
         /// @param identity : 같은 목록 항목의 실행 파일 경로(filepath). Android에서는 대상 패키지명
         /// @param overlay : Windows에서 대상 위에 표시하는 현재 프로세스의 투명 창 핸들. 사용하지 않으면 0이며 Android에서는 무시합니다.
         /// @param followOwner : Windows에서 같은 프로세스의 소유 창을 기준으로 활성 팝업까지 추적할지 여부. 기본값은 지정한 창만 사용
+        /// @param virtualMouse : Windows에서 실제 포인터를 옮기지 않고 대상 창에만 메시지를 보냅니다. 실패해도 실제 입력으로 바뀌지 않습니다.
         /// @return CloseProgramWindow로 해제할 핸들. 대상 확인에 실패하면 0
-        static ublock OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay = 0, bool followOwner = false);
+        static ublock OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay = 0, bool followOwner = false, bool virtualMouse = false);
 
         /// @brief 외부 창의 접근 핸들을 해제합니다. 대상 프로그램은 계속 실행됩니다.
         /// @param window : OpenProgramWindow에서 반환한 핸들
@@ -830,24 +831,34 @@ public:
         /// @param window : 같은 작업 스레드에서 OpenProgramWindow로 연 핸들
         /// @param hwnd : Windows에서 캡처를 시도한 본창 또는 소유 팝업 HWND. 없으면 0
         /// @param lastInput : 최근 캡처 후 마우스를 누른 지점의 대상 HWND. 전달 전에는 0, 생략 가능
-        /// @return window(창 DC), desktop(화면), layered(합성), layered-popup(팝업 합성), android, none 또는 unavailable
+        /// @return window(창 DC), window-print(대상 자체 렌더링), desktop(화면), layered(합성), layered-popup(팝업 합성), android, none 또는 unavailable
         static chars GetProgramCaptureInfo(ublock window, sint64& hwnd, sint64* lastInput = nullptr);
 
-        /// @brief 대상 창의 클라이언트 영역을 캡처하고 지정한 상단 영역을 검은색으로 채웁니다.
+        /// @brief 대상 창의 클라이언트 영역을 캡처합니다. K1QC에서는 전체 영역을 사용합니다.
         /// @note Android는 접근성 서비스에서 읽은 컨트롤의 위치와 상태를 RGB 이미지로 표현합니다.
         /// @param window : OpenProgramWindow에서 반환한 핸들
         /// @param rgb : 캡처 결과를 받을 RGB 바이트 배열(왼쪽 위부터 행 단위, 픽셀당 3바이트, 행 패딩 없음)
         /// @param width : 캡처한 이미지의 너비를 받을 변수(픽셀)
         /// @param height : 캡처한 이미지의 높이를 받을 변수(픽셀)
-        /// @param mask : 전체 높이에서 가릴 상단 비율(0~50%, 0이면 가리지 않음)
+        /// @param mask : 기존 호출부 호환용 비율(0~50%). K1QC는 항상 0을 전달합니다.
         /// @param reason : 실패 원인을 받을 선택 인자. 성공하면 nullptr, 실패하면 해제할 필요 없는 코드 문자열
         /// @note switch(팝업 또는 창 순서 전환 중), invalid(인자), target(창 변경), protected(보호), hidden(숨김), overlay:N/9(투명 창이 입력을 받은 표본 수), covered(다른 창 가림),
-        ///       visibility(가시성 확인 실패), stopped(중지), copy(픽셀 복사 실패), uniform(단색), unavailable(사용 불가)
+        ///       visibility(가시성 확인 실패), stopped(중지), copy(픽셀 복사 실패), virtual-copy(가상 입력 대상의 직접 캡처 실패), uniform(단색), unavailable(사용 불가)
         /// @note Windows에서 uniform으로 실패한 경우에만 검증과 가림을 마친 단색 RGB가 남을 수 있습니다. 진단용이며 입력에 사용할 수 없습니다.
         /// @return 캡처에 성공하면 true, 실패하면 false
         static bool CaptureProgramWindow(ublock window, uint08s& rgb, sint32& width, sint32& height, sint32 mask, chars* reason = nullptr);
 
-        /// @brief 최근 캡처로 검증한 대상에 Windows 시스템 마우스 또는 Android 접근성 입력을 전달합니다.
+        /// @brief 가상 포인터를 현재 프로세스의 투명한 최상단 레이어로 표시합니다. 창 소유 스레드에서 호출합니다.
+        /// @param host : 포인터를 소유할 현재 앱의 창 핸들
+        /// @param x : 포인터 끝의 절대 화면 X좌표(물리 픽셀)
+        /// @param y : 포인터 끝의 절대 화면 Y좌표(물리 픽셀)
+        /// @param height : 20~96 물리 픽셀. 0이면 레이어 해제
+        /// @param pressed : 누르는 동안 강조 표시할지 여부
+        /// @param captureExcluded : 운영체제의 캡처 제외 설정을 확인한 경우 true
+        /// @return 표시 또는 해제에 성공하면 true
+        static bool SetVirtualPointer(sint64 host, sint32 x, sint32 y, sint32 height, bool pressed, bool* captureExcluded = nullptr);
+
+        /// @brief 검증한 대상에 Windows 실제 또는 가상 마우스 입력, Android 접근성 입력을 전달합니다.
         /// @param window : OpenProgramWindow로 연 접근 핸들. 한 번의 입력에 최근 캡처 하나를 사용합니다.
         /// @param kind : 0은 왼쪽 클릭 또는 탭, 1은 드래그 또는 스와이프
         /// @param x : 클라이언트 캡처의 왼쪽 위를 기준으로 한 시작 X좌표(물리 픽셀)
@@ -857,9 +868,32 @@ public:
         /// @param stop : 중단 여부를 반환하는 콜백. Windows에서 이동과 누름 도중에도 호출합니다. nullptr로 생략 가능
         /// @param data : stop 호출 시 전달하는 사용자 데이터. nullptr로 생략 가능
         /// @param beforeDown : Windows에서 캡처 확인 후 누르기를 시도하기 전에 중단되면 true를 받습니다. 전송을 시도했거나 미지원 환경이면 false이며 nullptr로 생략 가능
+        /// @param pointer : 가상 입력 시 data, 절대 화면 X와 Y, 누름 상태를 전달할 표시 콜백
         /// @note Windows에서 왼쪽 버튼을 누른 직후 기준 창이 닫히거나 최소화되어도 버튼 해제까지 전송하면 클릭 성공으로 처리합니다.
         /// @return 입력을 전송하면 true, 대상 변경, 중단 또는 전송 실패 시 false
-        static bool SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload) = nullptr, payload data = nullptr, bool* beforeDown = nullptr);
+        static bool SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload) = nullptr, payload data = nullptr, bool* beforeDown = nullptr, void (*pointer)(payload, sint32, sint32, bool) = nullptr);
+
+        /// @brief Windows 가상마우스에서 한 입력칸을 위해 잠시 대상을 활성화하고, 클릭과 문자 처리가 끝나면 호출 앱의 덮개 창으로 복귀합니다.
+        /// @param window 덮개 창과 가상마우스를 지정한 OpenProgramWindow 핸들. 최근 검증된 캡처 한 장을 소비합니다.
+        /// @param x 마지막 캡처의 입력칸 X좌표(클라이언트 물리 픽셀)
+        /// @param y 마지막 캡처의 입력칸 Y좌표(클라이언트 물리 픽셀)
+        /// @param text 제어 문자가 없는 한 줄의 UTF-8 문자열(1~128바이트)
+        /// @param stop 입력 중단 여부를 확인하는 콜백
+        /// @param data 중단 및 포인터 콜백용 데이터
+        /// @param pointer 가상 포인터의 절대 물리 픽셀 좌표와 누름 상태를 전달할 콜백
+        /// @note 작업 스레드에서만 호출합니다. 다른 앱이 전경을 차지하면 중단합니다. 실제 포인터와 클립보드를 사용하지 않으며 Enter를 보내지 않습니다.
+        /// @return 문자 메시지와 복귀가 모두 확인되면 true. 실패 시 일부 문자가 이미 전달됐을 수 있으므로 재전송하지 않습니다.
+        static bool SendProgramFocusedText(ublock window, sint32 x, sint32 y, chars text, bool (*stop)(payload) = nullptr, payload data = nullptr, void (*pointer)(payload, sint32, sint32, bool) = nullptr);
+
+        /// @brief Windows에서 검증된 클릭 직후 같은 대상에 한 줄의 텍스트를 한 번 입력합니다.
+        /// @param window 직전에 SendProgramGesture로 클릭한 대상의 접근 핸들
+        /// @param text 제어 문자를 포함하지 않는 UTF-8 문자열 (1~128바이트)
+        /// @param stop 중단을 요청하면 true를 반환하는 콜백
+        /// @param data stop 호출 시 전달할 사용자 데이터
+        /// @note 가상마우스 핸들은 검증한 대상에만 WM_CHAR를 전송합니다. 실제 키보드 입력으로 전환하지 않습니다.
+        /// @note 클립보드를 사용하지 않으며 Enter를 보내지 않습니다. 실패해도 일부 입력됐을 수 있어 재시도하지 마세요.
+        /// @return 전체 키 이벤트를 전송하면 true, 대상이나 포커스 변경, 중단, 미지원 또는 전송 실패 시 false
+        static bool SendProgramText(ublock window, chars text, bool (*stop)(payload) = nullptr, payload data = nullptr);
 
         /// @brief 전용 작업 스레드에서 Esc 단축키를 등록하거나 해제합니다. Windows 전용입니다.
         /// @param enable : true로 등록한 후 같은 작업 스레드에서 false로 해제합니다.

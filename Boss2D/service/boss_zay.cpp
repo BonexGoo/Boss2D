@@ -981,6 +981,12 @@ namespace BOSS
         return PS_Null;
     }
 
+    ZayObject* ZayPanel::renderOwner() const
+    {
+        auto CurTouch = (const ZayView::Touch*) m_ref_touch;
+        return (CurTouch)? CurTouch->m_viewdata : nullptr;
+    }
+
     Point ZayPanel::toview(float x, float y) const
     {
         const Clip& LastClip = m_stack_clip[-1];
@@ -1971,6 +1977,7 @@ namespace BOSS
     {
         m_data = m_viewfunc.m_alloc();
         m_touch = Buffer::Alloc<Touch>(BOSS_DBG 1);
+        ((Touch*) m_touch)->m_viewdata = m_data;
         m_touchin = -1;
         m_agreed_quit = false;
     }

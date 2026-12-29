@@ -84,13 +84,16 @@ namespace BOSS
             bool Utility_SyncWindowOutlines(sint64 host);
             bool Utility_UpdateProgramFrameOrder(sint64 host, sint64 targetPid, bool raise, bool& attempted, sint64 target);
             bool Utility_PrepareProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 host, bool restore, bool* minimized, bool* above, ublock window);
-            ublock Utility_OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner);
+            ublock Utility_OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner, bool virtualMouse);
             void Utility_CloseProgramWindow(ublock window);
             bool Utility_GetProgramBounds(ublock window, rect128& rect, rect128* overlay, rect128* popup, bool* closed, sint32* popupDepth, bool* minimized, bool* maximized = nullptr);
             bool Utility_SetWindowOutlines(sint64 hwnd, const rect128* rects, const uint32* colors, sint32 count, sint32 thickness, bool ellipse, bool* captureExcluded);
             chars Utility_GetProgramCaptureInfo(ublock window, sint64& hwnd, sint64* lastInput);
             bool Utility_CaptureProgramWindow(ublock window, uint08s& rgb, sint32& width, sint32& height, sint32 mask, chars* reason);
-            bool Utility_SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload), payload data, bool* beforeDown);
+            bool Utility_SetVirtualPointer(sint64 host, sint32 x, sint32 y, sint32 height, bool pressed, bool* captureExcluded);
+            bool Utility_SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload), payload data, bool* beforeDown, void (*pointer)(payload, sint32, sint32, bool));
+            bool Utility_SendProgramFocusedText(ublock window, sint32 x, sint32 y, chars text, bool (*stop)(payload), payload data, void (*pointer)(payload, sint32, sint32, bool));
+            bool Utility_SendProgramText(ublock window, chars text, bool (*stop)(payload), payload data);
             bool Utility_SetProgramBreakMonitor(bool enable);
             bool Utility_IsProgramBreak();
             String Utility_GetProgramControls(ublock window);

@@ -401,6 +401,8 @@ namespace BOSS
         bool textbox(chars string, sint32 linegap, UIAlign align) const;
         void subpanel(id_surface surface = nullptr, chars uigroup = nullptr) const;
         PanelState state(chars uiname = nullptr) const;
+        // 렌더링 중 UI의 키 입력을 받을 뷰입니다. 연결된 터치 영역이 없으면 nullptr입니다.
+        ZayObject* renderOwner() const;
         Point toview(float x, float y) const;
         void test(UITestOrder order);
         void repaint(sint32 count = 1);
@@ -734,6 +736,7 @@ namespace BOSS
             Touch();
             ~Touch();
             Touch& operator=(const Touch& rhs);
+            ZayObject* m_viewdata = nullptr; // 소유하지 않음. 뷰와 같은 수명입니다.
 
         private:
             class Cell

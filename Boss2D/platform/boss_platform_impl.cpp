@@ -754,6 +754,7 @@ namespace BOSS
                 {
                     HWND owner, window;
                     bool isEllipse;
+                    static LONG_PTR PointerTag() {static int tag; return (LONG_PTR) &tag;}
                     static LONG_PTR Tag(bool ellipse) {static int tags[2]; return (LONG_PTR) &tags[ellipse ? 1 : 0];}
                     static constexpr DWORD Style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
                     static constexpr DWORD Exclude = 0x11; // WDA_EXCLUDEFROMCAPTURE
@@ -786,7 +787,7 @@ namespace BOSS
                         if(!host || !tid || GetWindowThreadProcessId(h, &pid) != tid || pid != GetCurrentProcessId()
                             || GetWindow(h, GW_OWNER) != host || GetAncestor(h, GA_ROOT) != h || IsWindowEnabled(h)) return false;
                         const auto tag = GetWindowLongPtrW(h, GWLP_USERDATA);
-                        return (tag == Tag(false) || tag == Tag(true))
+                        return (tag == Tag(false) || tag == Tag(true) || tag == PointerTag())
                             && (GetWindowLongPtrW(h, GWL_EXSTYLE) & Style) == Style
                             && (GetWindowLongPtrW(h, GWL_STYLE) & (WS_POPUP | WS_DISABLED)) == (WS_POPUP | WS_DISABLED);
                     }
@@ -981,6 +982,95 @@ namespace BOSS
                     }
                 };
 
+                // UI-thread sprite only. It cannot take focus or receive a hit.
+                struct ProgramPointer
+                {
+                    static BOOL CALLBACK Find(HWND h, LPARAM arg)
+                    {
+                        auto& layer = *(OutlineLayer*) arg;
+                        if(GetWindow(h, GW_OWNER) == layer.owner && GetWindowLongPtrW(h, GWLP_USERDATA) == OutlineLayer::PointerTag())
+                            layer.window = h;
+                        return TRUE;
+                    }
+
+                    // The cursor tip is at (4, 4) on a 36 x 36 logical canvas.
+                    // Sample edges at 4x4, returning premultiplied BGRA for ULW_ALPHA.
+                    static uint32 Sample(float x, float y, bool down)
+                    {
+                        static const float points[][2] = {
+                            {4,4},{25,19},{16,20},{21,30},{15,33},{10,22},{4,28}};
+                        bool inside = false;
+                        float nearest = 2048;
+                        for(int i=0,j=6; i<7; j=i++)
+                        {
+                            const float ax=points[j][0], ay=points[j][1];
+                            const float vx=points[i][0]-ax, vy=points[i][1]-ay;
+                            if((ay>y)!=(points[i][1]>y) && x<ax+(y-ay)*vx/vy) inside=!inside;
+                            const float u=(std::min)(1.f,(std::max)(0.f,((x-ax)*vx+(y-ay)*vy)/(vx*vx+vy*vy)));
+                            const float dx=x-ax-u*vx, dy=y-ay-u*vy;
+                            nearest=(std::min)(nearest,dx*dx+dy*dy);
+                        }
+                        const float dot=(x-25)*(x-25)+(y-9)*(y-9);
+                        if(dot<12) return down ? 0xFFFFF4DCu : 0xFF63E4C4u;
+                        if(dot<24) return 0xFF212B38u;
+                        if(inside) return down ? 0xFF18A58Cu : 0xFF263141u;
+                        if(nearest<3.6f) return 0xFFFFF4DCu;
+                        return nearest<7.8f ? 0xB010141Au : 0;
+                    }
+
+                    static void Raster(uint32* dst, int n, bool down)
+                    {
+                        const float scale=36.f/n;
+                        for(int y=0; y<n; ++y) for(int x=0; x<n; ++x)
+                        {
+                            unsigned a=0,r=0,g=0,b=0;
+                            for(int j=0;j<4;++j) for(int i=0;i<4;++i)
+                            {
+                                const uint32 p=Sample((x+(i+.5f)/4)*scale,(y+(j+.5f)/4)*scale,down);
+                                a+=p>>24; r+=(p>>16)&255; g+=(p>>8)&255; b+=p&255;
+                            }
+                            *dst++=((a+8)/16<<24)|((r+8)/16<<16)|((g+8)/16<<8)|((b+8)/16);
+                        }
+                    }
+
+                    static bool Draw(OutlineLayer& layer, sint32 x, sint32 y, sint32 height, bool pressed)
+                    {
+                        const bool fresh=!layer.window;
+                        if(fresh)
+                        {
+                            layer.window=CreateWindowExW(OutlineLayer::Style|WS_EX_TOPMOST,L"STATIC",L"",
+                                WS_POPUP|WS_DISABLED,0,0,0,0,layer.owner,nullptr,GetModuleHandleW(nullptr),nullptr);
+                            if(!layer.window) return false;
+                            SetWindowLongPtrW(layer.window,GWLP_USERDATA,OutlineLayer::PointerTag());
+                            if(GetWindowLongPtrW(layer.window,GWLP_USERDATA)!=OutlineLayer::PointerTag()) return false;
+                        }
+                        const int tip=(height+4)/9;
+                        HDC dc=CreateCompatibleDC(nullptr);
+                        if(!dc) return false;
+                        BITMAPINFO info={{sizeof(BITMAPINFOHEADER),height,-height,1,32,BI_RGB,0,0,0,0,0},{}};
+                        void* bits=nullptr;
+                        HBITMAP dib=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+                        HGDIOBJ old=(dib && bits)? SelectObject(dc,dib) : nullptr;
+                        bool ok=false;
+                        if(old && old!=HGDI_ERROR)
+                        {
+                            Raster((uint32*)bits,height,pressed);
+                            POINT dst={x-tip,y-tip},src={};
+                            SIZE size={height,height};
+                            BLENDFUNCTION blend={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+                            ok=UpdateLayeredWindow(layer.window,nullptr,&dst,&size,dc,&src,0,&blend,ULW_ALPHA)!=FALSE;
+                            SelectObject(dc,old);
+                        }
+                        if(dib) DeleteObject(dib);
+                        DeleteDC(dc);
+                        if(!ok) return false;
+                        if(fresh && OutlineLayer::SupportsExclusion())
+                            SetWindowDisplayAffinity(layer.window,OutlineLayer::Exclude);
+                        return SetWindowPos(layer.window,HWND_TOPMOST,0,0,0,0,SWP_SHOWWINDOW|SWP_NOACTIVATE|
+                            SWP_NOOWNERZORDER|SWP_NOMOVE|SWP_NOSIZE)!=FALSE;
+                    }
+                };
+
                 //bx261228 레이어드 본창의 투명 픽셀 뒤로 다른 프로그램이 노출되지 않게 한다.
                 // 별도 스레드의 창으로 메시지를 보내거나 선택한 창의 속성/활성 상태를 변경하지 않는다.
                 struct CaptureBackdrop
@@ -1063,7 +1153,7 @@ namespace BOSS
                     ~ProgramWindow() {if(process) CloseHandle(process);}
 
                     //bx261222 기준 창은 고정하고, 마지막으로 확인한 입력 창과 좌표계만 교체한다.
-                    bool followOwner = false, openedZoomed = false;
+                    bool followOwner = false, openedZoomed = false, virtualMouse = false;
                     HWND surface = nullptr;
                     DWORD surfaceTid = 0;
                     RECT client = {};
@@ -1074,6 +1164,8 @@ namespace BOSS
                     //bx261228 각 접근 핸들의 마지막 캡처 시도만 기록한다. 입력 권한과 별도이다.
                     HWND captureSurface = nullptr, lastInput = nullptr;
                     chars captureRoute = "none";
+                    //bx261228 클릭 완료 후 한 번만 허용하는 키보드 입력. 핸들에는 텍스트를 보관하지 않는다.
+                    struct TextClick {DWORD tid; ULONGLONG when; RECT box; POINT point;} forText = {};
 
                     bool VerifyImage(HWND selected, chars identity)
                     {
@@ -1183,15 +1275,7 @@ namespace BOSS
                             || (!followOwner && !IsWindowEnabled(root)) || GetWindowThreadProcessId(root, nullptr) != tid || IsIconic(root) || IsHungAppWindow(root)
                             || !ProgramRect(root, target)) return fail("target");
                         if(GetWindowDisplayAffinity(root, &affinity) && affinity != WDA_NONE) return fail("protected");
-                        if(overlay)
-                        {
-                            DWORD owner = 0;
-                            if(!overlayTid || GetWindowThreadProcessId(overlay, &owner) != overlayTid
-                                || owner != GetCurrentProcessId() || GetAncestor(overlay, GA_ROOT) != overlay
-                                || !IsWindowVisible(overlay) || IsIconic(overlay) || !IsWindowEnabled(overlay)
-                                || !(GetWindowLongPtrW(overlay, GWL_EXSTYLE) & WS_EX_LAYERED)
-                                || !ProgramRect(overlay, layer)) return fail("target");
-                        }
+                        if(overlay && (!ValidOverlay() || !ProgramRect(overlay, layer))) return fail("target");
                         return true;
                     }
 
@@ -1231,6 +1315,343 @@ namespace BOSS
                     bool Owns(HWND h) const
                     {
                         return InProcess(h) && GetAncestor(h, GA_ROOT) == surface && IsWindowVisible(h) && IsWindowEnabled(h);
+                    }
+
+                    // Resolve the target's *own* child tree. WindowFromPoint
+                    // would instead select the user's unrelated foreground app.
+                    HWND VirtualHit(POINT point) const
+                    {
+                        HWND h = surface;
+                        for(int level = 0; level < 32; ++level)
+                        {
+                            RECT childBox;
+                            if(!Owns(h) || !ProgramRect(h, childBox) || !PtInRect(&childBox, point)) return nullptr;
+                            const POINT local = {point.x - childBox.left, point.y - childBox.top};
+                            HWND child = ChildWindowFromPointEx(h, local, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+                            if(child == h) return h;
+                            if(!child || !IsChild(h, child)) return nullptr;
+                            h = child;
+                        }
+                        return nullptr;
+                    }
+
+                    // Our probes are per-monitor physical pixels. The recipient's
+                    // queued messages use signed client pixels in its DPI space.
+                    static bool VirtualPoint(HWND h, const RECT& childBox, POINT p, LPARAM& packed)
+                    {
+                        POINT origin = {childBox.left, childBox.top};
+                        using Convert = BOOL (WINAPI*)(HWND, POINT*);
+                        const auto convert = ProgramProc<Convert>("PhysicalToLogicalPointForPerMonitorDPI");
+                        if(!convert || !convert(h, &origin) || !convert(h, &p)) return false;
+                        const auto x = p.x - origin.x, y = p.y - origin.y;
+                        if(x < 0 || x > 32767 || y < 0 || y > 32767) return false;
+                        packed = MAKELPARAM(x, y);
+                        return true;
+                    }
+
+                    bool VirtualGesture(sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2,
+                        bool (*stop)(payload), payload data, bool* beforeDown,
+                        void (*pointer)(payload, sint32, sint32, bool))
+                    {
+                        if(captureSurface != surface) return false;
+                        const auto stopped = [&]() {return Utility_IsProgramBreak() || (stop && stop(data));};
+                        const auto settle = [&](int ms) {
+                            for(int i = 0; i < ms; i += 4) {
+                                if(stopped()) return false;
+                                ::Sleep(4);
+                            }
+                            return !stopped();
+                        };
+                        const int steps = kind ? 12 : 0;
+                        POINT path[13];
+                        LPARAM packed[13];
+                        for(int i = 0; i <= steps; ++i)
+                            path[i] = {client.left + x + (kind ? (x2 - x) * i / steps : 0),
+                                       client.top + y + (kind ? (y2 - y) * i / steps : 0)};
+                        const HWND hit = VirtualHit(path[0]);
+                        const DWORD thread = hit ? GetWindowThreadProcessId(hit, nullptr) : 0;
+                        RECT childBox;
+                        if(!thread || !ProgramRect(hit, childBox)) return false;
+                        for(int i = 0; i <= steps; ++i)
+                            if(VirtualHit(path[i]) != hit || !VirtualPoint(hit, childBox, path[i], packed[i])) return false;
+                        const auto ready = [&](int i, bool dragging) {
+                            RECT now;
+                            GUITHREADINFO gui = {};
+                            gui.cbSize = sizeof(gui);
+                            return !stopped() && Check(true, nullptr, dragging ? Stage::AfterDown : Stage::BeforeDown)
+                                && GetGUIThreadInfo(thread, &gui) && !gui.hwndMenuOwner && !gui.hwndMoveSize
+                                && (!gui.hwndCapture || (dragging && gui.hwndCapture == hit))
+                                && VirtualHit(path[i]) == hit && GetWindowThreadProcessId(hit, nullptr) == thread
+                                && ProgramRect(hit, now) && EqualRect(&childBox, &now);
+                        };
+                        if(!ready(0, false)) return false;
+                        if(pointer) pointer(data, path[0].x, path[0].y, false);
+                        if(!settle(100) || !ready(0, false)
+                            || !PostMessageW(hit, WM_MOUSEMOVE, 0, packed[0])
+                            || !settle(24) || !ready(0, false)) return false;
+
+                        // Route release only to the original child, even if a
+                        // button opens a modal or the worker is cancelled mid-drag.
+                        struct Press
+                        {
+                            ProgramWindow* view;
+                            HWND hit;
+                            DWORD thread;
+                            POINT point;
+                            LPARAM packed;
+                            void (*pointer)(payload, sint32, sint32, bool);
+                            payload data;
+                            bool down;
+                            bool Release()
+                            {
+                                if(!down) return true;
+                                down = false;
+                                bool posted = false;
+                                // A busy queue can refuse a post. Retry only an
+                                // unqueued release, revalidating the same child.
+                                for(int attempt = 0; attempt < 2; ++attempt)
+                                {
+                                    if(!IsWindow(hit)) {posted = true; break;}
+                                    if(!view->InProcess(hit) || GetWindowThreadProcessId(hit, nullptr) != thread
+                                        || GetAncestor(hit, GA_ROOT) != view->surface) break;
+                                    if(PostMessageW(hit, WM_LBUTTONUP, 0, packed)) {posted = true; break;}
+                                    if(!attempt) ::Sleep(4);
+                                }
+                                if(pointer) pointer(data, point.x, point.y, false);
+                                return posted;
+                            }
+                            ~Press() {Release();}
+                        };
+                        if(beforeDown) *beforeDown = false;
+                        if(!PostMessageW(hit, WM_LBUTTONDOWN, MK_LBUTTON, packed[0])) return false;
+                        Press press = {this, hit, thread, path[0], packed[0], pointer, data, true};
+                        lastInput = hit;
+                        if(pointer) pointer(data, path[0].x, path[0].y, true);
+                        if(!settle(kind ? 16 : 40)) return false;
+                        for(int i = 1; i <= steps; ++i)
+                        {
+                            if(!ready(i, true) || !PostMessageW(hit, WM_MOUSEMOVE, MK_LBUTTON, packed[i])) return false;
+                            press.point = path[i];
+                            press.packed = packed[i];
+                            if(pointer) pointer(data, path[i].x, path[i].y, true);
+                            if(!settle(12)) return false;
+                        }
+                        const bool same = ready(steps, true);
+                        if(!press.Release() || stopped()) return false;
+                        if(!same) return !kind && (RootClosed() || RootMinimized() ||
+                            (followOwner && (Front() != surface || !IsWindow(hit))));
+                        if(!kind) forText = {thread, GetTickCount64(), childBox, path[0]};
+                        return true;
+                    }
+
+                    // 가상 텍스트 입력 전용. 포커스를 요청할 두 HWND는 접근 핸들을 열 때
+                    // 확인한 창과 마지막 캡처의 입력 창으로 고정한다.
+                    bool ValidOverlay() const
+                    {
+                        DWORD owner = 0;
+                        return overlay && overlayTid && GetWindowThreadProcessId(overlay, &owner) == overlayTid
+                            && owner == GetCurrentProcessId() && GetAncestor(overlay, GA_ROOT) == overlay
+                            && IsWindowVisible(overlay) && !IsIconic(overlay) && IsWindowEnabled(overlay)
+                            && (GetWindowLongPtrW(overlay, GWL_EXSTYLE) & WS_EX_LAYERED);
+                    }
+
+                    static int DecodeText(chars text, wchar_t (&units)[128])
+                    {
+                        if(!text) return 0;
+                        int size = 0;
+                        while(size <= 128 && text[size]) ++size;
+                        if(!size || size > 128) return 0;
+                        const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, size, units, 128);
+                        for(int i = 0; i < count; ++i)
+                        {
+                            const auto c = units[i];
+                            if(c < 0x20 || (0x7f <= c && c <= 0x9f) || c == 0x2028 || c == 0x2029) return 0;
+                        }
+                        return count;
+                    }
+
+                    // 수락 여부와 실제 전경 전환 완료는 별도로 확인한다. 전환 도중 다른
+                    // 앱을 선택하면 그 앱에서 포커스를 빼앗거나 강제 전환하지 않는다.
+                    bool SwitchFocus(bool toTarget) const
+                    {
+                        const HWND from = toTarget ? overlay : surface;
+                        const HWND to = toTarget ? surface : overlay;
+                        const DWORD thread = toTarget ? surfaceTid : overlayTid;
+                        const HWND front = GetForegroundWindow();
+                        if(!ValidOverlay() || (front != from && front != to)) return false;
+                        if(front != to)
+                        {
+                            if(!InProcess(surface) || GetWindowThreadProcessId(surface, nullptr) != surfaceTid
+                                || (toTarget && (!Owns(surface) || IsIconic(surface)))) return false;
+                            GUITHREADINFO gui = {};
+                            gui.cbSize = sizeof(gui);
+                            if(!GetGUIThreadInfo(0, &gui) || gui.hwndActive != front || gui.hwndMenuOwner
+                                || gui.hwndMoveSize || gui.hwndCapture || MouseHeld()
+                                || GetForegroundWindow() != front || !SetForegroundWindow(to)) return false;
+                        }
+                        // 이미 요청한 활성화가 늦게 완료될 수 있으므로 취소 시에도 이 구간을
+                        // 짧게 마친 뒤, 실제로 넘겨준 포커스만 복귀시킨다.
+                        for(int probe = 0; probe < 80; ++probe)
+                        {
+                            const HWND now = GetForegroundWindow();
+                            if(now && now != from && now != to) return false;
+                            if(now == to)
+                            {
+                                GUITHREADINFO gui = {};
+                                gui.cbSize = sizeof(gui);
+                                if(GetWindowThreadProcessId(to, nullptr) != thread) return false;
+                                if(GetGUIThreadInfo(thread, &gui) && gui.hwndActive == to
+                                    && (toTarget || (gui.hwndFocus && GetAncestor(gui.hwndFocus, GA_ROOT) == to))
+                                    && GetForegroundWindow() == to) return true;
+                            }
+                            ::Sleep(5);
+                        }
+                        return false;
+                    }
+
+                    static bool MouseHeld()
+                    {
+                        return ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)
+                            | GetAsyncKeyState(VK_MBUTTON) | GetAsyncKeyState(VK_XBUTTON1)
+                            | GetAsyncKeyState(VK_XBUTTON2)) & 0x8000) != 0;
+                    }
+
+                    // 일반 가상 클릭은 계속 비동기로 보낸다. 한 칸에 한해서만 수신 창이
+                    // 클릭과 문자를 순서대로 처리한 후 복귀한다. 시간 초과도 재전송하지 않는다.
+                    static bool SendFieldMessage(HWND dest, UINT msg, WPARAM value, LPARAM pos)
+                    {
+                        DWORD_PTR result = 0;
+                        return SendMessageTimeoutW(dest, msg, value, pos,
+                            SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 200, &result) != 0;
+                    }
+
+                    bool FocusedText(sint32 x, sint32 y, const wchar_t* units, int count,
+                        bool (*stop)(payload), payload data, void (*pointer)(payload, sint32, sint32, bool))
+                    {
+                        const auto stopped = [&]() {return Utility_IsProgramBreak() || (stop && stop(data));};
+                        if(!virtualMouse || !overlay || !surface || captureSurface != surface || stopped()
+                            || !Check(true, nullptr, Stage::BeforeDown) || MouseHeld()
+                            || x < 0 || x >= client.right - client.left || y < masked || y >= client.bottom - client.top)
+                            return false;
+                        const POINT point = {client.left + x, client.top + y};
+                        const HWND hit = VirtualHit(point);
+                        const DWORD thread = hit ? GetWindowThreadProcessId(hit, nullptr) : 0;
+                        RECT boxBefore;
+                        LPARAM packed;
+                        if(!thread || !ProgramRect(hit, boxBefore) || !VirtualPoint(hit, boxBefore, point, packed))
+                            return false;
+                        if(pointer) pointer(data, point.x, point.y, false);
+                        if(stopped() || !Check(true, nullptr, Stage::BeforeDown)) return false;
+
+                        struct Restore
+                        {
+                            ProgramWindow& window;
+                            bool done = false;
+                            bool Finish() {done = true; return window.SwitchFocus(false);}
+                            ~Restore() {if(!done) Finish();}
+                        } restore{*this};
+                        if(!SwitchFocus(true)) return false;
+                        const auto active = [&]() {
+                            return !stopped() && !MouseHeld() && GetForegroundWindow() == surface;
+                        };
+                        const auto settle = [&](int ms) {
+                            for(int i = 0; i < ms; i += 4)
+                            {
+                                if(!active()) return false;
+                                ::Sleep(4);
+                            }
+                            return active();
+                        };
+                        const auto ready = [&](GUITHREADINFO& gui) {
+                            RECT now;
+                            gui.cbSize = sizeof(gui);
+                            return active() && Check(true, nullptr, Stage::BeforeDown) && VirtualHit(point) == hit
+                                && GetWindowThreadProcessId(hit, nullptr) == thread
+                                && ProgramRect(hit, now) && EqualRect(&now, &boxBefore)
+                                && GetGUIThreadInfo(thread, &gui) && gui.hwndActive == surface
+                                && !gui.hwndMenuOwner && !gui.hwndMoveSize && !gui.hwndCapture && active();
+                        };
+                        GUITHREADINFO gui = {};
+                        if(!ready(gui) || !SendFieldMessage(hit, WM_MOUSEMOVE, 0, packed)
+                            || !settle(24) || !ready(gui)) return false;
+
+                        // 취소 및 예외 경로에서도 처음 누른 자식 창에만 한 번 해제를 보낸다.
+                        struct Press
+                        {
+                            ProgramWindow& window;
+                            HWND child;
+                            DWORD thread;
+                            POINT point;
+                            LPARAM packed;
+                            void (*pointer)(payload, sint32, sint32, bool);
+                            payload data;
+                            bool down;
+                            bool Release()
+                            {
+                                down = false;
+                                const bool sent = window.InProcess(child) && GetWindowThreadProcessId(child, nullptr) == thread
+                                    && GetAncestor(child, GA_ROOT) == window.surface
+                                    && SendFieldMessage(child, WM_LBUTTONUP, 0, packed);
+                                if(pointer) pointer(data, point.x, point.y, false);
+                                return sent;
+                            }
+                            ~Press() {if(down) Release();}
+                        };
+                        Press press{*this, hit, thread, point, packed, pointer, data, false};
+                        SetLastError(ERROR_SUCCESS);
+                        if(!SendFieldMessage(hit, WM_LBUTTONDOWN, MK_LBUTTON, packed))
+                        {
+                            // 눌림 처리 도중 시간 초과가 발생했다면 같은 자식 창의 해제만 시도한다.
+                            press.down = (GetLastError() == ERROR_TIMEOUT);
+                            return false;
+                        }
+                        press.down = true;
+                        lastInput = hit;
+                        if(pointer) pointer(data, point.x, point.y, true);
+                        if(!settle(40) || !press.Release() || !settle(48) || !ready(gui)) return false;
+
+                        const HWND recipient = gui.hwndFocus;
+                        if(!recipient || !IsWindowUnicode(recipient)
+                            || (recipient != hit && !IsChild(recipient, hit))) return false;
+                        const auto began = GetTickCount64();
+                        for(int i = 0; i < count; ++i)
+                        {
+                            if(GetTickCount64() - began >= 1000 || !ready(gui) || gui.hwndFocus != recipient
+                                || !Owns(recipient) || GetWindowThreadProcessId(recipient, nullptr) != thread
+                                || !active() || !SendFieldMessage(recipient, WM_CHAR, (WPARAM) units[i], 1))
+                                return false;
+                        }
+                        if(!settle(32) || !ready(gui) || gui.hwndFocus != recipient) return false;
+                        return restore.Finish() && !stopped();
+                    }
+
+                    // Never use the system keyboard, clipboard or a foreground
+                    // fallback. A target that ignores WM_CHAR must be handled by
+                    // the caller's visible-response check, not by retyping.
+                    bool VirtualText(const TextClick& click, HWND hit, const wchar_t* units, int count,
+                        bool (*stop)(payload), payload data)
+                    {
+                        HWND recipient = nullptr;
+                        for(int i = 0; i < count; ++i)
+                        {
+                            if(!i) ::Sleep(48);
+                            RECT now;
+                            GUITHREADINFO gui = {};
+                            gui.cbSize = sizeof(gui);
+                            if((stop && stop(data)) || GetTickCount64() - click.when > 1000
+                                || !Check(true, nullptr, Stage::BeforeDown) || VirtualHit(click.point) != hit
+                                || GetWindowThreadProcessId(hit, nullptr) != click.tid
+                                || !ProgramRect(hit, now) || !EqualRect(&now, &click.box)
+                                || !GetGUIThreadInfo(click.tid, &gui) || gui.hwndCapture
+                                || gui.hwndMenuOwner || gui.hwndMoveSize) return false;
+                            const HWND dest = gui.hwndFocus ? gui.hwndFocus : hit;
+                            if((recipient && recipient != dest) || (dest != hit && !IsChild(dest, hit))
+                                || !Owns(dest) || !IsWindowUnicode(dest)
+                                || GetWindowThreadProcessId(dest, nullptr) != click.tid
+                                || !PostMessageW(dest, WM_CHAR, (WPARAM) units[i], 1)) return false;
+                            recipient = dest;
+                        }
+                        return true;
                     }
 
                     // 투명 창의 픽셀 알파는 GetWindowRgn에 반영되지 않는다.
@@ -1294,7 +1715,7 @@ namespace BOSS
                         return fail();
                     }
 
-                    enum class Stage {Capture, BeforeDown, AfterDown};
+                    enum class Stage {Capture, PrivateCapture, BeforeDown, AfterDown};
                     bool Check(bool visible, chars* reason = nullptr, Stage stage = Stage::Capture) const
                     {
                         const auto fail = [reason](chars code) {if(reason) *reason = code; return false;};
@@ -1321,6 +1742,10 @@ namespace BOSS
                         if(query && SUCCEEDED(query(root, 14, &cloaked, sizeof(cloaked))) && cloaked) return fail("hidden"); // DWMWA_CLOAKED
                         if(surface != root && query && SUCCEEDED(query(surface, 14, &cloaked, sizeof(cloaked))) && cloaked)
                             return fail("hidden");
+                        // A direct message / private render only addresses
+                        // the selected surface. Desktop copies still require
+                        // the full pass-through, coverage and outline checks.
+                        if(virtualMouse && stage != Stage::Capture) return true;
                         int count = 0;
                         bool layerAbove = !overlay;
                         for(HWND h = surface; (h = GetWindow(h, GW_HWNDPREV)) != nullptr;)
@@ -1638,14 +2063,14 @@ namespace BOSS
                     if(w->RootMinimized())
                     {
                         if(minimized) *minimized = true;
-                        if(!restore) return true;
+                        if(!restore || w->virtualMouse) return true;
                         WINDOWPLACEMENT place = {};
                         place.length = sizeof(place);
                         const int command = GetWindowPlacement(w->root, &place) && (place.flags & WPF_RESTORETOMAXIMIZED)
                             ? SW_SHOWMAXIMIZED : SW_RESTORE;
                         return !Utility_IsProgramBreak() && w->RootMinimized() && ShowWindowAsync(w->root, command) != FALSE;
                     }
-                    if(!layer || !above) return true;
+                    if(w->virtualMouse || !layer || !above) return true;
                     return QueryProgramAbove(layer, w->root, [&](HWND top) {return w->Related(top);}, *above);
                 #else
                     (void) hwnd; (void) pid; (void) identity; (void) host; (void) restore; (void) window;
@@ -1653,8 +2078,11 @@ namespace BOSS
                 #endif
             }
 
-            ublock Utility_OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner)
+            ublock Utility_OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner, bool virtualMouse)
             {
+                #if !BOSS_WINDOWS
+                    if(virtualMouse) return 0;
+                #endif
                 #if BOSS_WINDOWS
                     ProgramDpi dpi;
                     HWND h = (HWND) (ublock) hwnd;
@@ -1681,6 +2109,7 @@ namespace BOSS
                     auto w = new ProgramWindow{h, owner, tid, OpenProcess(PROCESS_QUERY_INFORMATION | SYNCHRONIZE, FALSE, owner),
                         {}, 0, false, layer, layer ? GetWindowThreadProcessId(layer, nullptr) : 0, bounds};
                     w->followOwner = followOwner;
+                    w->virtualMouse = virtualMouse;
                     w->openedZoomed = IsZoomed(h) != FALSE;
                     RECT& r = w->box;
                     RECT visible;
@@ -1732,6 +2161,7 @@ namespace BOSS
                     ProgramDpi dpi;
                     auto w = (ProgramWindow*) window;
                     if(!w) return false;
+                    w->forText = {};
                     if(w->followOwner) w->armed = false;
                     if(maximized && dpi.old) *maximized = w->RootMaximized();
                     if(!dpi.old || !(w->followOwner ? w->Select() : w->Check(false))
@@ -1758,6 +2188,36 @@ namespace BOSS
                     rect = {r[0], r[1], r[2], r[3]};
                     return true;
                 #else
+                    return false;
+                #endif
+            }
+
+            bool Utility_SetVirtualPointer(sint64 host, sint32 x, sint32 y, sint32 height, bool pressed, bool* captureExcluded)
+            {
+                if(captureExcluded) *captureExcluded=false;
+                #if BOSS_WINDOWS
+                    HWND frame=(HWND)(ublock)host;
+                    // A destroyed frame also destroys its owned pointer.
+                    if(!height && (!frame || !IsWindow(frame))) return true;
+                    DWORD pid=0;
+                    if(!frame || GetWindowThreadProcessId(frame,&pid)!=GetCurrentThreadId() ||
+                        pid!=GetCurrentProcessId() || GetAncestor(frame,GA_ROOT)!=frame) return false;
+                    OutlineLayer layer={frame,nullptr,false};
+                    if(!EnumThreadWindows(GetCurrentThreadId(),ProgramPointer::Find,(LPARAM)&layer)) return false;
+                    if(!height) return layer.Clear();
+                    ProgramDpi dpi;
+                    RECT bounds;
+                    if(dpi.old && height>=20 && height<=96 && IsWindowVisible(frame) && !IsIconic(frame) &&
+                        ProgramRect(frame,bounds) && x>=bounds.left && x<bounds.right && y>=bounds.top && y<bounds.bottom &&
+                        ProgramPointer::Draw(layer,x,y,height,pressed))
+                    {
+                        if(captureExcluded) *captureExcluded=OutlineLayer::Excluded(layer.window);
+                        return true;
+                    }
+                    layer.Clear();
+                    return false;
+                #else
+                    (void) host; (void) x; (void) y; (void) height; (void) pressed;
                     return false;
                 #endif
             }
@@ -1824,6 +2284,7 @@ namespace BOSS
                     if(w)
                     {
                         w->armed = false;
+                        w->forText = {};
                         w->captureSurface = w->lastInput = nullptr;
                         w->captureRoute = "none";
                     }
@@ -1844,15 +2305,21 @@ namespace BOSS
                     RECT area = w->client;
                     area.top += w->masked;
                     const auto fail = [reason](chars code) {if(reason) *reason = code; return false;};
-                    for(int pass = isLayered && popup ? 2 : 0; pass < 3; ++pass)
+                    // Never copy an occluding application. If a normal
+                    // visibility check fails, allow only the target window's
+                    // client render into a fresh DIB, with no desktop fallback.
+                    const bool privateOnly = w->virtualMouse && !w->Check(true, reason);
+                    const auto stage = privateOnly ? ProgramWindow::Stage::PrivateCapture : ProgramWindow::Stage::Capture;
+                    const int firstPass = privateOnly ? -1 : (isLayered && popup ? 2 : 0);
+                    for(int pass = firstPass; pass < (privateOnly ? 0 : 3); ++pass)
                     {
                         if(pass == 1 && isLayered) continue;
-                        const bool screen = pass != 0;
+                        const bool screen = pass > 0;
                         const bool composite = pass == 2;
-                        if(!w->Check(true, reason)) return false;
+                        if(!w->Check(true, reason, stage)) return false;
                         if(layered() != isLayered) return fail("switch");
                         w->captureSurface = w->surface;
-                        w->captureRoute = !screen ? "window" : !composite ? "desktop" :
+                        w->captureRoute = privateOnly ? "window-print" : !screen ? "window" : !composite ? "desktop" :
                             (isLayered && popup ? "layered-popup" : "layered");
                         CaptureBackdrop backdrop;
                         const bool useOwner = isLayered && popup && CaptureBackdrop::Opaque(w->root)
@@ -1869,7 +2336,7 @@ namespace BOSS
                         }
                         const auto readable = [&]()
                         {
-                            if(!w->Check(true, reason)) return false;
+                            if(!w->Check(true, reason, stage)) return false;
                             if(layered() != isLayered) return fail("switch");
                             if(!screen) return true;
                             if(useOwner) return w->CanComposite(reason);
@@ -1887,13 +2354,25 @@ namespace BOSS
                         HBITMAP dib = dst ? CreateDIBSection(src, &info, DIB_RGB_COLORS, &pixels, nullptr, 0) : nullptr;
                         HGDIOBJ old = (dib && pixels) ? SelectObject(dst, dib) : nullptr;
                         const bool selected = old && old != HGDI_ERROR;
-                        const bool ok = selected && BitBlt(dst, 0, 0, cx, rows, src, x, y, composite ? (SRCCOPY | CAPTUREBLT) : SRCCOPY) && GdiFlush();
+                        bool ok = false;
+                        if(selected && privateOnly)
+                        {
+                            // PW_CLIENTONLY | PW_RENDERFULLCONTENT. An app may
+                            // refuse or return a uniform frame. Neither arms input.
+                            std::memset(pixels, 0, 4 * cx * rows);
+                            const auto print = ProgramProc<BOOL (WINAPI*)(HWND, HDC, UINT)>("PrintWindow");
+                            ok = print && SetViewportOrgEx(dst, 0, -w->masked, nullptr)
+                                && print(w->surface, dst, 0x00000003) && GdiFlush();
+                        }
+                        else if(selected)
+                            ok = BitBlt(dst, 0, 0, cx, rows, src, x, y, composite ? (SRCCOPY | CAPTUREBLT) : SRCCOPY) && GdiFlush();
                         if(selected) SelectObject(dst, old);
                         if(dst) DeleteDC(dst);
                         if(src) ReleaseDC(source, src);
                         if(!ok)
                         {
                             if(dib) DeleteObject(dib);
+                            if(privateOnly) return fail("virtual-copy");
                             if(reason) *reason = "copy";
                             continue;
                         }
@@ -1914,6 +2393,7 @@ namespace BOSS
                         if(uniform && !composite)
                         {
                             DeleteObject(dib);
+                            if(privateOnly) return fail("virtual-copy");
                             continue;
                         }
                         uint08* out = rgb.AtDumping(0, 3 * cx * cy);
@@ -1958,13 +2438,16 @@ namespace BOSS
                 #endif
             }
 
-            bool Utility_SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload), payload data, bool* beforeDown)
+            bool Utility_SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload), payload data, bool* beforeDown, void (*pointer)(payload, sint32, sint32, bool))
             {
+                (void) pointer;
                 if(beforeDown) *beforeDown = false;
                 #if BOSS_WINDOWS
                     ProgramDpi dpi;
                     auto w = (ProgramWindow*) window;
-                    if(!w || !w->armed) return false;
+                    if(!w) return false;
+                    w->forText = {};
+                    if(!w->armed) return false;
                     w->armed = false;
                     const auto interrupted = [&]() {return Utility_IsProgramBreak() || (stop && stop(data));};
                     if(!dpi.old || (kind != 0 && kind != 1) || interrupted()) return false;
@@ -1975,6 +2458,7 @@ namespace BOSS
                         return 0 <= u && u < r.right-r.left && w->masked <= v && v < r.bottom-r.top;
                     };
                     if(!valid(x, y) || (kind && !valid(x2, y2))) return false;
+                    if(w->virtualMouse) return w->VirtualGesture(kind, x, y, x2, y2, stop, data, beforeDown, pointer);
 
                     //bx261222 실제 포인터는 모니터 원점이 음수인 경우도 화면 물리 픽셀로 이동한다.
                     const int steps = kind ? 12 : 0;
@@ -2063,9 +2547,12 @@ namespace BOSS
                         if(((next && next != w->surface) || switching) && !interrupted()) return press.Release();
                     }
                     // 클릭을 이미 전달한 뒤 기준 창이 닫히거나 최소화되었다면 해제만 전송하고 클릭 결과를 보존한다.
-                    if(!ready(path[steps], true) && (kind || (!w->RootClosed() && !w->RootMinimized()))) return false;
-                    if(!at(path[steps]) || interrupted()) return false;
-                    return press.Release();
+                    const bool same = ready(path[steps], true);
+                    if(!same && (kind || (!w->RootClosed() && !w->RootMinimized()))) return false;
+                    if(!at(path[steps]) || interrupted() || !press.Release()) return false;
+                    if(same && !kind && w->surface == w->captureSurface)
+                        w->forText = {tid, GetTickCount64(), child, path[0]};
+                    return true;
                 #elif BOSS_ANDROID && defined(BOSS_ENABLE_WINDOW_AUTOMATION)
                     if(stop && stop(data)) return false;
                     ProgramCall j("perform", "(IIIIII)V");
@@ -2073,6 +2560,115 @@ namespace BOSS
                     j.env->CallStaticVoidMethod(j.type, j.method, (jint) window, kind, x, y, x2, y2);
                     return j.Ok();
                 #else
+                    return false;
+                #endif
+            }
+
+            //bx261229 가상 입력 한 칸에서만 활성 창을 전환하고 원래 덮개 창으로 복귀한다.
+            bool Utility_SendProgramFocusedText(ublock window, sint32 x, sint32 y, chars text, bool (*stop)(payload), payload data, void (*pointer)(payload, sint32, sint32, bool))
+            {
+                #if BOSS_WINDOWS
+                    auto w = (ProgramWindow*) window;
+                    if(!w) return false;
+                    w->forText = {};
+                    if(!w->armed) return false;
+                    w->armed = false;
+                    ProgramDpi dpi;
+                    if(!dpi.old) return false;
+                    struct Field
+                    {
+                        wchar_t units[128];
+                        ~Field() {SecureZeroMemory(this, sizeof(*this));}
+                    } field = {};
+                    const int count = ProgramWindow::DecodeText(text, field.units);
+                    return count > 0 && w->FocusedText(x, y, field.units, count, stop, data, pointer);
+                #else
+                    (void) window; (void) x; (void) y; (void) text; (void) stop; (void) data; (void) pointer;
+                    return false;
+                #endif
+            }
+
+            //bx261228 사용자 지정 입력칸을 직접 클릭한 직후에만 허용한다. 포커스 이동 및 재전송 금지.
+            bool Utility_SendProgramText(ublock window, chars text, bool (*stop)(payload), payload data)
+            {
+                #if BOSS_WINDOWS
+                    auto w = (ProgramWindow*) window;
+                    if(!w) return false;
+                    const auto click = w->forText;
+                    w->forText = {};
+                    const HWND hit = w->lastInput;
+                    if(!click.tid || !hit || !text || !*text || w->armed || w->captureSurface != w->surface) return false;
+                    ProgramDpi dpi;
+                    const auto interrupted = [&]() {
+                        return Utility_IsProgramBreak() || (stop && stop(data)) || GetTickCount64() - click.when > 1000;
+                    };
+                    if(!dpi.old || interrupted()) return false;
+
+                    // 전체를 먼저 검사한다. 줄바꿈, 탭, 제어 문자 및 잘못된 UTF-8은 한 글자도 보내지 않는다.
+                    struct Keyboard
+                    {
+                        wchar_t units[128];
+                        INPUT keys[256];
+                        ~Keyboard() {SecureZeroMemory(this, sizeof(*this));}
+                    } buffer = {};
+                    const int count = ProgramWindow::DecodeText(text, buffer.units);
+                    if(count <= 0) return false;
+                    for(int i = 0; i < count; ++i)
+                    {
+                        const auto& c = buffer.units[i];
+                        auto& down = buffer.keys[i * 2];
+                        down.type = INPUT_KEYBOARD;
+                        // 에뮬레이터가 숫자 키를 인식하도록 0부터 9까지는 일반 키 이벤트를 사용한다.
+                        if(L'0' <= c && c <= L'9') down.ki.wVk = (WORD) c;
+                        else
+                        {
+                            down.ki.wScan = (WORD) c;
+                            down.ki.dwFlags = KEYEVENTF_UNICODE;
+                        }
+                        auto& up = buffer.keys[i * 2 + 1];
+                        up = down;
+                        up.ki.dwFlags |= KEYEVENTF_KEYUP;
+                    }
+
+                    if(w->virtualMouse) return w->VirtualText(click, hit, buffer.units, count, stop, data);
+
+                    // 마우스 해제 처리를 기다린다. 포커스가 다른 창으로 이동하면 복구를 시도하지 않는다.
+                    HWND focus = nullptr;
+                    const auto ready = [&]() {
+                        GUITHREADINFO gui = {};
+                        gui.cbSize = sizeof(gui);
+                        if(!GetGUIThreadInfo(0, &gui) || gui.hwndActive != w->surface
+                            || gui.hwndCapture || gui.hwndMenuOwner || gui.hwndMoveSize
+                            || !w->Owns(gui.hwndFocus) || (focus && focus != gui.hwndFocus)) return false;
+                        // 렌더링 전용 자식 창을 쓰는 앱은 그 창의 부모가 키보드를 받을 수 있다.
+                        focus = gui.hwndFocus;
+                        if(focus != hit && !IsChild(focus, hit)) return false;
+                        const int keys[] = {VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_RETURN, VK_TAB,
+                            VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2};
+                        for(int key : keys) if(GetAsyncKeyState(key) & 0x8000) return false;
+                        return GetForegroundWindow() == w->surface;
+                    };
+                    for(int step = 0; step < 8; ++step)
+                    {
+                        ::Sleep(16);
+                        if(interrupted() || GetForegroundWindow() != w->surface) return false;
+                        if(step == 0) continue;
+                        RECT now;
+                        POINT cursor;
+                        if(!w->Check(true, nullptr, ProgramWindow::Stage::BeforeDown) || !w->Owns(hit)
+                            || GetWindowThreadProcessId(hit, nullptr) != click.tid
+                            || !ProgramRect(hit, now) || !EqualRect(&now, &click.box)
+                            || !GetCursorPos(&cursor) || cursor.x != click.point.x || cursor.y != click.point.y
+                            || WindowFromPoint(cursor) != hit || !ready()) return false;
+                    }
+                    if(interrupted() || !ready()) return false;
+                    // 한 묶음으로만 전송한다. 부분 성공 시 이미 누른 키만 해제한다.
+                    const UINT length = (UINT) count * 2;
+                    const UINT sent = SendInput(length, buffer.keys, sizeof(INPUT));
+                    if(sent < length && (sent & 1)) SendInput(1, &buffer.keys[sent], sizeof(INPUT));
+                    return sent == length;
+                #else
+                    (void) window; (void) text; (void) stop; (void) data;
                     return false;
                 #endif
             }

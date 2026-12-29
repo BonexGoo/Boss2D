@@ -1852,9 +1852,9 @@
             return PlatformImpl::Wrap::Utility_PrepareProgramWindow(hwnd, pid, identity, host, restore, minimized, above, window);
         }
 
-        ublock Platform::Utility::OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner)
+        ublock Platform::Utility::OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner, bool virtualMouse)
         {
-            return PlatformImpl::Wrap::Utility_OpenProgramWindow(hwnd, pid, identity, overlay, followOwner);
+            return PlatformImpl::Wrap::Utility_OpenProgramWindow(hwnd, pid, identity, overlay, followOwner, virtualMouse);
         }
 
         void Platform::Utility::CloseProgramWindow(ublock window)
@@ -1882,9 +1882,24 @@
             return PlatformImpl::Wrap::Utility_CaptureProgramWindow(window, rgb, width, height, mask, reason);
         }
 
-        bool Platform::Utility::SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload), payload data, bool* beforeDown)
+        bool Platform::Utility::SetVirtualPointer(sint64 host, sint32 x, sint32 y, sint32 height, bool pressed, bool* captureExcluded)
         {
-            return PlatformImpl::Wrap::Utility_SendProgramGesture(window, kind, x, y, x2, y2, stop, data, beforeDown);
+            return PlatformImpl::Wrap::Utility_SetVirtualPointer(host, x, y, height, pressed, captureExcluded);
+        }
+
+        bool Platform::Utility::SendProgramGesture(ublock window, sint32 kind, sint32 x, sint32 y, sint32 x2, sint32 y2, bool (*stop)(payload), payload data, bool* beforeDown, void (*pointer)(payload, sint32, sint32, bool))
+        {
+            return PlatformImpl::Wrap::Utility_SendProgramGesture(window, kind, x, y, x2, y2, stop, data, beforeDown, pointer);
+        }
+
+        bool Platform::Utility::SendProgramFocusedText(ublock window, sint32 x, sint32 y, chars text, bool (*stop)(payload), payload data, void (*pointer)(payload, sint32, sint32, bool))
+        {
+            return PlatformImpl::Wrap::Utility_SendProgramFocusedText(window, x, y, text, stop, data, pointer);
+        }
+
+        bool Platform::Utility::SendProgramText(ublock window, chars text, bool (*stop)(payload), payload data)
+        {
+            return PlatformImpl::Wrap::Utility_SendProgramText(window, text, stop, data);
         }
 
         bool Platform::Utility::SetProgramBreakMonitor(bool enable)
