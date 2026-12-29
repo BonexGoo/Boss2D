@@ -3157,6 +3157,11 @@
             return PlatformImpl::Wrap::Utility_PrepareProgramWindow(hwnd, pid, identity, host, restore, minimized, above, window);
         }
 
+        bool Platform::Utility::ResizeProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint32 width, sint32 height)
+        {
+            return PlatformImpl::Wrap::Utility_ResizeProgramWindow(hwnd, pid, identity, width, height);
+        }
+
         ublock Platform::Utility::OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner, bool virtualMouse)
         {
             return PlatformImpl::Wrap::Utility_OpenProgramWindow(hwnd, pid, identity, overlay, followOwner, virtualMouse);

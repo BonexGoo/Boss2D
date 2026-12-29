@@ -84,6 +84,7 @@ namespace BOSS
             bool Utility_SyncWindowOutlines(sint64 host);
             bool Utility_UpdateProgramFrameOrder(sint64 host, sint64 targetPid, bool raise, bool& attempted, sint64 target);
             bool Utility_PrepareProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 host, bool restore, bool* minimized, bool* above, ublock window);
+            bool Utility_ResizeProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint32 width, sint32 height);
             ublock Utility_OpenProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 overlay, bool followOwner, bool virtualMouse);
             void Utility_CloseProgramWindow(ublock window);
             bool Utility_GetProgramBounds(ublock window, rect128& rect, rect128* overlay, rect128* popup, bool* closed, sint32* popupDepth, bool* minimized, bool* maximized = nullptr);

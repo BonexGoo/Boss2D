@@ -782,6 +782,16 @@ public:
         /// @return 대상 확인과 요청이 성공하면 true, 대상이 바뀌었거나 요청 실패 또는 미지원 환경에서는 false
         static bool PrepareProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint64 host, bool restore, bool* minimized, bool* above, ublock window = 0);
 
+        /// @brief Windows 외부 본창의 왼쪽 위와 표시 순서를 유지하고 클라이언트 크기 변경을 요청합니다.
+        /// @param hwnd : EnumPrograms에서 선택한 본창 핸들(windowhandle)
+        /// @param pid : 선택한 창의 프로세스 ID(processid)
+        /// @param identity : 선택한 프로세스의 실행 파일 경로(filepath)
+        /// @param width : 원하는 클라이언트 너비(물리 픽셀)
+        /// @param height : 원하는 클라이언트 높이(물리 픽셀)
+        /// @return 현재 크기가 일치하거나 요청이 접수되면 true입니다. 최소화, 최대화, 활성 팝업, 미지원 환경 등에서는 false입니다.
+        /// @note 대상 앱의 크기 제한이나 비동기 처리로 실제 크기가 달라질 수 있습니다. 새 접근 핸들로 GetProgramBounds를 다시 확인합니다.
+        static bool ResizeProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint32 width, sint32 height);
+
         /// @brief 외부 창에 접근할 핸들을 얻습니다. 핸들의 사용과 해제는 호출한 스레드에서 수행합니다.
         /// @param hwnd : EnumPrograms가 반환한 창 핸들(windowhandle)
         /// @param pid : 대상 창의 프로세스 ID(processid). Android에서는 사용하지 않음

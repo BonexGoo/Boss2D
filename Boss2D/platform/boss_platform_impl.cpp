@@ -1312,6 +1312,30 @@ namespace BOSS
                         return true;
                     }
 
+                    //bx261229 현재 창의 비클라이언트 여백을 실측해 사용자 지정 테두리와 DPI 배율을 반영한다.
+                    bool ResizeClient(sint32 width, sint32 height)
+                    {
+                        ProgramDpi dpi;
+                        if(!dpi.old || root != selection || IsZoomed(root) || !Select() || surface != root) return false;
+                        const sint64 dx = width - (sint64(box.right) - box.left);
+                        const sint64 dy = height - (sint64(box.bottom) - box.top);
+                        if(!dx && !dy) return true;
+
+                        const sint64 limit = (std::numeric_limits<sint32>::max)();
+                        if(sint64(box.left) + width > limit || sint64(box.top) + height > limit) return false;
+                        const RECT desired = {box.left, box.top, box.left + width, box.top + height};
+                        RECT outer = {};
+                        if(!OnMonitor(desired) || !GetWindowRect(root, &outer)) return false;
+                        const sint64 w = sint64(outer.right) - outer.left + dx;
+                        const sint64 h = sint64(outer.bottom) - outer.top + dy;
+                        if(w < width || h < height || w > limit || h > limit) return false;
+
+                        // 외부 창의 응답을 기다리지 않는다. 적용 여부는 이후 새 클라이언트 영역으로 확인한다.
+                        if(!Check(false) || Front() != root || IsZoomed(root)) return false;
+                        return SetWindowPos(root, nullptr, 0, 0, sint32(w), sint32(h), SWP_NOMOVE | SWP_NOACTIVATE |
+                            SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS) != FALSE;
+                    }
+
                     bool Owns(HWND h) const
                     {
                         return InProcess(h) && GetAncestor(h, GA_ROOT) == surface && IsWindowVisible(h) && IsWindowEnabled(h);
@@ -2074,6 +2098,22 @@ namespace BOSS
                     return QueryProgramAbove(layer, w->root, [&](HWND top) {return w->Related(top);}, *above);
                 #else
                     (void) hwnd; (void) pid; (void) identity; (void) host; (void) restore; (void) window;
+                    return false;
+                #endif
+            }
+
+            bool Utility_ResizeProgramWindow(sint64 hwnd, sint64 pid, chars identity, sint32 width, sint32 height)
+            {
+                #if BOSS_WINDOWS
+                    if(!hwnd || width < 64 || height < 64 || width > 16384 || height > 16384
+                        || sint64(width) * height > 25000000) return false;
+                    const ublock token = Utility_OpenProgramWindow(hwnd, pid, identity, 0, true, false);
+                    if(!token) return false;
+                    const bool accepted = ((ProgramWindow*) token)->ResizeClient(width, height);
+                    Utility_CloseProgramWindow(token);
+                    return accepted;
+                #else
+                    (void) hwnd; (void) pid; (void) identity; (void) width; (void) height;
                     return false;
                 #endif
             }
