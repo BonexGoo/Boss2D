@@ -748,6 +748,23 @@ public:
         /// @return OS배율
         static sint32 GetOSScale();
 
+        /// @brief Windows에서 현재 프로세스 토큰의 관리자 권한 상승 여부를 확인합니다.
+        /// @return 관리자 권한으로 실행 중이면 1, 일반 권한이면 0, 조회 실패 또는 미지원 환경이면 -1
+        static sint32 GetProgramElevation();
+
+        /// @brief Windows 사용자 계정 컨트롤(UAC)을 통해 현재 실행 파일을 관리자 권한으로 다시 시작합니다.
+        /// @param host : 권한 요청을 소유할 현재 프로세스의 창 핸들. 지정하지 않으면 0
+        /// @param args : 실행 파일명을 뺀 UTF-8 인자 문자열. nullptr이면 원래 실행 인자를 그대로 사용합니다.
+        /// @return 새 프로세스 실행 시 1, 사용자 취소 시 0, 실행 실패 또는 이미 권한이 상승한 경우와 미지원 환경에서는 -1
+        /// @note 현재 작업 폴더를 유지하며 기존 프로세스는 호출자가 성공 여부를 확인한 뒤 종료합니다.
+        static sint32 RelaunchProgramAsAdmin(sint64 host, chars args = nullptr);
+
+        /// @brief Windows에서 같은 실행 파일의 이전 프로세스가 종료될 때까지 최대 30초 기다립니다.
+        /// @param pid : 재실행 전 프로세스의 ID
+        /// @return 종료가 확인되었거나 PID가 재사용되었으면 true, 시간 초과, 자기 자신, 조회 실패 또는 미지원 시 false
+        /// @note 이전 프로세스의 설정 저장이 끝난 뒤 새 설정을 읽도록 초기화 단계에서 호출합니다.
+        static bool WaitForPreviousProgram(sint64 pid);
+
         /// @brief 현재 실행중인 프로그램들의 정보
         /// @param programs : 프로그램들의 정보를 받을 변수. Windows에서는 같은 프로세스의 직접 소유 창이
         ///     화면에 표시되고 최소화되지 않은 경우에만 해당 창의 핸들을 ownerhandle 필드로 제공합니다.

@@ -1895,6 +1895,117 @@ namespace BOSS
             }
             #endif
 
+            sint32 Utility_GetProgramElevation()
+            {
+                #if BOSS_WINDOWS
+                    HANDLE token = nullptr;
+                    if(!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return -1;
+                    TOKEN_ELEVATION elevation = {};
+                    DWORD size = 0;
+                    const BOOL ok = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size);
+                    CloseHandle(token);
+                    if(!ok || size != sizeof(elevation)) return -1;
+                    return elevation.TokenIsElevated ? 1 : 0;
+                #else
+                    return -1;
+                #endif
+            }
+
+            sint32 Utility_RelaunchProgramAsAdmin(sint64 host, chars args)
+            {
+                #if BOSS_WINDOWS
+                    if(Utility_GetProgramElevation() != 0) return -1;
+                    const HWND owner = (HWND) (ublock) host;
+                    DWORD pid = 0;
+                    if(owner && (!GetWindowThreadProcessId(owner, &pid) || pid != GetCurrentProcessId())) return -1;
+
+                    // Always launch this binary, regardless of the program name in argv[0].
+                    std::wstring exe(32768, L'\0'), dir(32768, L'\0');
+                    const DWORD pathLength = GetModuleFileNameW(nullptr, &exe[0], DWORD(exe.size()));
+                    const DWORD dirLength = GetCurrentDirectoryW(DWORD(dir.size()), &dir[0]);
+                    if(!pathLength || pathLength >= exe.size() || !dirLength || dirLength >= dir.size()) return -1;
+
+                    // Skip only argv[0]. Leave quotes, spaces and backslashes in the raw argument tail intact.
+                    const WString replacement = WString::FromChars(args ? args : "");
+                    wchars params = replacement;
+                    if(!args)
+                    {
+                        params = GetCommandLineW();
+                        if(!params) return -1;
+                        bool quoted = false;
+                        while(*params)
+                        {
+                            if(*params == L'"') quoted = !quoted;
+                            else if(!quoted && (*params == L' ' || *params == L'\t')) break;
+                            ++params;
+                        }
+                        while(*params == L' ' || *params == L'\t') ++params;
+                    }
+
+                    SHELLEXECUTEINFOW info = {};
+                    info.cbSize = sizeof(info);
+                    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+                    info.hwnd = owner;
+                    info.lpVerb = L"runas";
+                    info.lpFile = exe.c_str();
+                    info.lpParameters = *params ? params : nullptr;
+                    info.lpDirectory = dir.c_str();
+                    info.nShow = SW_SHOWNORMAL;
+
+                    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                    if(FAILED(init) && init != RPC_E_CHANGED_MODE) return -1;
+                    const BOOL started = ShellExecuteExW(&info);
+                    const DWORD error = started ? ERROR_SUCCESS : GetLastError();
+                    const bool running = started && info.hProcess && WaitForSingleObject(info.hProcess, 0) == WAIT_TIMEOUT;
+                    if(info.hProcess) CloseHandle(info.hProcess);
+                    if(SUCCEEDED(init)) CoUninitialize();
+                    if(!started && error == ERROR_CANCELLED) return 0;
+                    return running ? 1 : -1;
+                #else
+                    (void) host; (void) args;
+                    return -1;
+                #endif
+            }
+
+            bool Utility_WaitForPreviousProgram(sint64 pid)
+            {
+                #if BOSS_WINDOWS
+                    if(pid <= 0 || pid > 0xFFFFFFFFLL || DWORD(pid) == GetCurrentProcessId()) return false;
+                    const HANDLE previous = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
+                    if(!previous) return GetLastError() == ERROR_INVALID_PARAMETER;
+                    struct ScopedProcess
+                    {
+                        HANDLE handle;
+                        ~ScopedProcess() {CloseHandle(handle);}
+                    } closePrevious {previous};
+
+                    // A process handle stays bound to its original process even if the PID is reused.
+                    const DWORD state = WaitForSingleObject(previous, 0);
+                    if(state != WAIT_TIMEOUT) return state == WAIT_OBJECT_0;
+                    FILETIME priorStart = {}, selfStart = {}, exitTime = {}, kernel = {}, user = {};
+                    const HANDLE self = GetCurrentProcess();
+                    if(!GetProcessTimes(previous, &priorStart, &exitTime, &kernel, &user)
+                        || !GetProcessTimes(self, &selfStart, &exitTime, &kernel, &user))
+                        return WaitForSingleObject(previous, 0) == WAIT_OBJECT_0;
+                    if(CompareFileTime(&priorStart, &selfStart) > 0) return true;
+
+                    std::wstring priorPath(32768, L'\0'), selfPath(32768, L'\0');
+                    const DWORD priorSize = GetProcessImageFileNameW(previous, &priorPath[0], DWORD(priorPath.size()));
+                    const DWORD selfSize = GetProcessImageFileNameW(self, &selfPath[0], DWORD(selfPath.size()));
+                    if(!priorSize || priorSize >= priorPath.size() || !selfSize || selfSize >= selfPath.size())
+                        return WaitForSingleObject(previous, 0) == WAIT_OBJECT_0;
+                    const int match = CompareStringOrdinal(priorPath.c_str(), int(priorSize), selfPath.c_str(), int(selfSize), TRUE);
+                    if(!match) return false;
+                    if(match != CSTR_EQUAL) return true;
+
+                    // PlatformQuit finishes the old instance's settings writes before this handle is signaled.
+                    return WaitForSingleObject(previous, 30000) == WAIT_OBJECT_0;
+                #else
+                    (void) pid;
+                    return false;
+                #endif
+            }
+
             sint32 Utility_EnumPrograms(Context& programs, bool visible_only)
             {
                 #if BOSS_WINDOWS && (!BOSS_WINDOWS_MINGW || BOSS_X64)

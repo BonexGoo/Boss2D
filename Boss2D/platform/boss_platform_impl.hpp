@@ -79,6 +79,9 @@ namespace BOSS
             String Utility_PrepareShortcutIcon(bytes png, sint32 pngsize);
             bool Utility_CreateDesktopShortcut(chars title, chars key, chars value, chars iconpath, chars extrakey, chars extravalue);
             chars Utility_GetOSName();
+            sint32 Utility_GetProgramElevation();
+            sint32 Utility_RelaunchProgramAsAdmin(sint64 host, chars args);
+            bool Utility_WaitForPreviousProgram(sint64 pid);
             sint32 Utility_EnumPrograms(Context& programs, bool visible_only);
             void RaiseWindowNoActivate(sint64 hwnd);
             bool Utility_SyncWindowOutlines(sint64 host);

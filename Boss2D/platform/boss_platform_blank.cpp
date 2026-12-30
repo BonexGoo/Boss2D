@@ -947,6 +947,21 @@
             return 100;
         }
 
+        sint32 Platform::Utility::GetProgramElevation()
+        {
+            return PlatformImpl::Wrap::Utility_GetProgramElevation();
+        }
+
+        sint32 Platform::Utility::RelaunchProgramAsAdmin(sint64 host, chars args)
+        {
+            return PlatformImpl::Wrap::Utility_RelaunchProgramAsAdmin(host, args);
+        }
+
+        bool Platform::Utility::WaitForPreviousProgram(sint64 pid)
+        {
+            return PlatformImpl::Wrap::Utility_WaitForPreviousProgram(pid);
+        }
+
         sint32 Platform::Utility::EnumPrograms(Context& programs, bool visible_only)
         {
             return PlatformImpl::Wrap::Utility_EnumPrograms(programs, visible_only);
