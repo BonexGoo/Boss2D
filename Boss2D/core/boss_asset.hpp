@@ -1,6 +1,7 @@
 ﻿#pragma once
 #define BOSS_NOT_INCLUDE_FOR_INTELLIGENCE
 #include <boss.hpp>
+#define BOSS_ASSET_WEB_CONNECT_STATUS 1
 
 namespace BOSS
 {
@@ -39,6 +40,12 @@ namespace BOSS
         /// @return 성공시 앱목록 JSON, 실패시 nullptr(반환문자열은 다음 동일함수 호출까지 유효, 해제금지)
         /// @details SetWebFilesIndex()의 deckname과 BOSS_NEED_WEBFILES_ASSET이 필요하며 실패시 기존 사이트를 유지함
         static chars TrySetWebFilesUrl(chars url);
+
+        /// @brief TrySetWebFilesUrl과 동일하게 웹어셋을 열고 최초 연결 거부 여부를 반환
+        /// @param url 웹어셋 기준 디렉터리 주소
+        /// @param[out] connectionRefused 최초 HTTPS 인덱스 요청이 응답 없이 연결 거부된 경우만 true
+        /// @return 성공하면 앱목록 JSON, 실패하면 nullptr. 내부에서 HTTP로 재시도하지 않음
+        static chars TrySetWebFilesUrlWithStatus(chars url, bool& connectionRefused);
 
         /// @brief 현재 웹어셋의 기준 URL 얻기
         /// @return 기준 URL(WASM 초기값은 런타임 디렉토리, 사이트해제시 빈 문자열, 다음 동일함수 호출까지 유효, 해제금지)
