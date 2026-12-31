@@ -450,7 +450,7 @@ public:
             if(Scoped() && (AssetIndexNormalizePath(pathname)==gDeckFilename || AssetIndexNormalizePath(pathname)==gIndexFilename)) return true;
             AssetIndexFileInfo Info; return FindInfo(pathname, Info);
         }
-        static bool TryUrl(chars url, String* deckjson, bool* connectionRefused = nullptr)
+        static bool TryUrl(chars url, String* deckjson, bool* retryHttp = nullptr, bool allowLoopback = false)
         {
                 if(!Scoped()) return false;
                 QUrl Root(QString::fromUtf8(url?url:"").trimmed(), QUrl::StrictMode);
@@ -461,7 +461,7 @@ public:
                 if(!Root.path(QUrl::FullyEncoded).endsWith('/')) Root.setPath(Root.path(QUrl::FullyEncoded)+'/',QUrl::StrictMode);
                 const std::string Base = Root.toEncoded().toStdString();
                 AssetIndexFiles Index; AssetWebFileData Manifest, Deck; sint32 Status = 0;
-                if(!FetchFresh(Base,gIndexFilename,Manifest,Status,connectionRefused) || Manifest.mSize>16*1024*1024) return false;
+                if(!FetchFresh(Base,gIndexFilename,Manifest,Status,retryHttp,allowLoopback) || Manifest.mSize>16*1024*1024) return false;
                 QByteArray ManifestBytes((const char*)Manifest.mData,Manifest.mSize);
                 if(ManifestBytes.startsWith("\xEF\xBB\xBF")) ManifestBytes.remove(0,3);
                 QJsonParseError IndexError;
@@ -664,12 +664,12 @@ public:
             return ST();
         }
         // 웹 모드에서 인덱스만 1회 다운로드한다. 존재검사는 통신하지 않는다.
-        static bool FetchFresh(const std::string& base,const std::string& path,AssetWebFileData& file,sint32& status, bool* connectionRefused = nullptr)
+        static bool FetchFresh(const std::string& base,const std::string& path,AssetWebFileData& file,sint32& status, bool* retryHttp = nullptr, bool allowLoopback = false)
         {
             const auto Url = ResolveUrl(base,path);
             if(Url.empty()) return false;
             const auto Nonce = std::chrono::system_clock::now().time_since_epoch().count();
-            return Download(Url + "?v=" + std::to_string(Nonce),file,status,connectionRefused);
+            return Download(Url + "?v=" + std::to_string(Nonce),file,status,retryHttp,allowLoopback);
         }
         static std::string Hash(const std::string& s)
         {return QCryptographicHash::hash(QByteArray(s.data(),int(s.size())),QCryptographicHash::Sha256).toHex().toStdString();}
@@ -956,10 +956,10 @@ public:
                 return Root.resolved(QUrl::fromEncoded(QByteArray(Encoded.c_str()))).toEncoded().toStdString();
             #endif
         }
-        static bool Download(const std::string& url, AssetWebFileData& file, sint32& status, bool* connectionRefused = nullptr)
+        static bool Download(const std::string& url, AssetWebFileData& file, sint32& status, bool* retryHttp = nullptr, bool allowLoopback = false)
         {
             #if BOSS_WASM
-                (void) connectionRefused;
+                (void) retryHttp; (void) allowLoopback;
                 file.mData = (uint08*) BossWebFiles_FetchSync(url.c_str(), &file.mSize, &status);
             #else
                 auto Worker = QThread::create([&]()
@@ -973,14 +973,21 @@ public:
                     Timer.setSingleShot(true);
                     QNetworkReply* Reply = Manager.get(Request);
                     // 최초 HTTPS 인덱스 요청만 추적한다. 중간 응답 이후의 연결 실패는 제외한다.
-                    bool Direct = connectionRefused && Request.url().scheme() == "https";
+                    bool Direct = retryHttp && Request.url().scheme() == "https";
+                    const auto Host = Request.url().host().toLower();
+                    const bool Local = Direct && allowLoopback &&
+                        (Host == "localhost" || Host == "127.0.0.1" || Host == "::1");
+                    bool TlsError = false;
                     if(Direct)
                     {
                         const auto NotDirect = [&Direct](){ Direct = false; };
                         QObject::connect(Reply, &QNetworkReply::redirected, &Loop, NotDirect);
                         QObject::connect(Reply, &QNetworkReply::metaDataChanged, &Loop, NotDirect);
                         #if QT_CONFIG(ssl)
-                            QObject::connect(Reply, &QNetworkReply::sslErrors, &Loop, NotDirect);
+                            QObject::connect(Reply, &QNetworkReply::sslErrors, &Loop, [&](){
+                                TlsError = true;
+                                if(!Local) Direct = false;
+                            });
                             QObject::connect(Reply, &QNetworkReply::encrypted, &Loop, NotDirect);
                         #endif
                     }
@@ -988,11 +995,21 @@ public:
                     QObject::connect(&Timer, &QTimer::timeout, Reply, &QNetworkReply::abort);
                     Timer.start(30000);
                     if(!Reply->isFinished()) Loop.exec();
-                    if(Direct && Timer.isActive() && Reply->error() == QNetworkReply::ConnectionRefusedError
+                    // Only the first index request, before a response, redirect or successful TLS.
+                    const auto Error = Reply->error();
+                    const bool Refused = Timer.isActive() && Error == QNetworkReply::ConnectionRefusedError;
+                    const bool LocalFailure = Local && Error != QNetworkReply::NoError &&
+                        (TlsError || Error == QNetworkReply::SslHandshakeFailedError
+                        || Error == QNetworkReply::RemoteHostClosedError
+                        || Error == QNetworkReply::TimeoutError
+                        || (!Timer.isActive() && Error == QNetworkReply::OperationCanceledError));
+                    if(Direct && (Refused || LocalFailure)
                         && Reply->url() == Request.url()
                         && !Reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid()
                         && !Reply->attribute(QNetworkRequest::RedirectionTargetAttribute).isValid())
-                        *connectionRefused = true;
+                        *retryHttp = true;
+                    if(Local && Error != QNetworkReply::NoError)
+                        BOSS_TRACE("[AssetWeb] Loopback HTTPS Qt=%d, HTTP retry=%d", sint32(Error), int(*retryHttp));
                     Timer.stop();
                     status = Reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
                     if(Reply->error() == QNetworkReply::NoError && 200 <= status && status < 300 && status != 206)
@@ -1854,16 +1871,16 @@ namespace BOSS
             (void)filename; (void)version; (void)deckname;
         #endif
     }
-    static chars TrySetWebFilesUrlImpl(chars url, bool* connectionRefused)
+    static chars TrySetWebFilesUrlImpl(chars url, bool* retryHttp, bool allowLoopback = false)
     {
         #if BOSS_NEED_WEBFILES_ASSET
             static String DeckJson;
             String NewDeckJson;
-            if(!AssetWebReadFileClass::TryUrl(url, &NewDeckJson, connectionRefused)) return nullptr;
+            if(!AssetWebReadFileClass::TryUrl(url, &NewDeckJson, retryHttp, allowLoopback)) return nullptr;
             DeckJson = NewDeckJson;
             return DeckJson;
         #else
-            (void) url; (void) connectionRefused;
+            (void) url; (void) retryHttp; (void) allowLoopback;
             BOSS_TRACE("[AssetWeb] Web loading is disabled. Set BOSS_NEED_WEBFILES_ASSET=1 in the shared boss_config.h and rebuild Boss2D.");
             return nullptr;
         #endif
@@ -1872,10 +1889,15 @@ namespace BOSS
     {
         return TrySetWebFilesUrlImpl(url, nullptr);
     }
-    chars Asset::TrySetWebFilesUrlWithStatus(chars url, bool& connectionRefused)
+    chars Asset::TrySetWebFilesUrlWithStatus(chars url, bool& retryHttp)
     {
-        connectionRefused = false;
-        return TrySetWebFilesUrlImpl(url, &connectionRefused);
+        retryHttp = false;
+        return TrySetWebFilesUrlImpl(url, &retryHttp);
+    }
+    chars Asset::TrySetWebFilesUrlForNavigation(chars url, bool& retryHttp)
+    {
+        retryHttp = false;
+        return TrySetWebFilesUrlImpl(url, &retryHttp, true);
     }
     chars Asset::GetWebFilesUrl()
     {

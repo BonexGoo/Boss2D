@@ -2267,6 +2267,29 @@
             #endif
         }
 
+        bool Platform::Utility::TakeAndroidLaunch(String& appid, String& siteurl)
+        {
+            #if BOSS_ANDROID
+                using Android = QNativeInterface::QAndroidApplication;
+                if(!Android::isActivityContext()) return false;
+                const QJniObject Activity = Android::context();
+                if(!Activity.isValid()) return false;
+                // Activity 클래스명이나 앱별 URL 규칙은 플랫폼에 고정하지 않는다.
+                const auto Request = QJniObject::callStaticObjectMethod(
+                    Activity.objectClass(), "takeLaunch", "()Ljava/lang/String;");
+                if(!Request.isValid()) return false;
+                const QString Value = Request.toString();
+                const auto Separator = Value.indexOf('\n');
+                if(Separator < 0 || Separator + 1 >= Value.size() || Value.lastIndexOf('\n') != Separator)
+                    return false;
+                appid = Value.left(Separator).toUtf8().constData();
+                siteurl = Value.mid(Separator + 1).toUtf8().constData();
+                return true;
+            #else
+                return false;
+            #endif
+        }
+
         void Platform::Utility::PrepareShortcutIcon(chars iconasset)
         {
             #if BOSS_WINDOWS

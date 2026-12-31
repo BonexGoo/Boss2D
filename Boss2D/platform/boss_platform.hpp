@@ -541,6 +541,12 @@ public:
         /// @return 지정한 이름에 해당하는 값(예: "robo", 없으면 빈 문자열)
         static String GetLaunchParameter(chars name);
 
+        /// @brief Android에서 전달된 최신 외부 실행 요청 한 건을 가져온다.
+        /// @param appid : 대상 앱 ID. 비어 있으면 사이트의 앱 목록을 연다.
+        /// @param siteurl : 앱 목록을 제공하는 사이트의 HTTPS 주소
+        /// @return 요청을 가져오면 true. 요청이 없거나 지원하지 않는 플랫폼이면 두 출력값을 유지하고 false를 반환한다.
+        static bool TakeAndroidLaunch(String& appid, String& siteurl);
+
         /// @brief 사이트 아이콘을 읽은 직후 창과 바로가기에서 공유할 아이콘을 준비한다.
         /// @param iconasset : 로드에 성공한 아이콘의 PNG 에셋 경로
         /// @details GUI 스레드에서 호출한다. 창을 변경하거나 바탕화면 바로가기를 만들지 않는다.

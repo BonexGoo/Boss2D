@@ -1,7 +1,7 @@
 ﻿#pragma once
 #define BOSS_NOT_INCLUDE_FOR_INTELLIGENCE
 #include <boss.hpp>
-#define BOSS_ASSET_WEB_CONNECT_STATUS 1
+#define BOSS_ASSET_WEB_CONNECT_STATUS 2
 
 namespace BOSS
 {
@@ -46,6 +46,12 @@ namespace BOSS
         /// @param[out] connectionRefused 최초 HTTPS 인덱스 요청이 응답 없이 연결 거부된 경우만 true
         /// @return 성공하면 앱목록 JSON, 실패하면 nullptr. 내부에서 HTTP로 재시도하지 않음
         static chars TrySetWebFilesUrlWithStatus(chars url, bool& connectionRefused);
+
+        /// @brief 주소창과 단축 링크의 첫 HTTPS 인덱스 접속 결과를 전달
+        /// @param url 웹어셋 기준 디렉터리 주소
+        /// @param[out] retryHttp 연결 거부 또는 루프백의 응답 전 연결 종료, TLS 오류, 시간 초과
+        /// @return 앱목록 JSON 또는 nullptr. 재시도는 호출자가 한 번만 수행
+        static chars TrySetWebFilesUrlForNavigation(chars url, bool& retryHttp);
 
         /// @brief 현재 웹어셋의 기준 URL 얻기
         /// @return 기준 URL(WASM 초기값은 런타임 디렉토리, 사이트해제시 빈 문자열, 다음 동일함수 호출까지 유효, 해제금지)

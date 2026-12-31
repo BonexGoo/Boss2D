@@ -738,6 +738,11 @@
             return String();
         }
 
+        bool Platform::Utility::TakeAndroidLaunch(String&, String&)
+        {
+            return false;
+        }
+
         void Platform::Utility::PrepareShortcutIcon(chars)
         {
         }
